@@ -914,7 +914,10 @@ def search_pansou(keyword, types=("quark", "uc"), limit_each=12):
                     pm = re.search(r"[?&]pwd=([A-Za-z0-9]+)", url)
                     pw = pm.group(1) if pm else ""
                 up = note.upper()
-                tag = "4K原画" if ("4K" in up or "2160" in up) else ("1080P" if "1080" in up else "高清")
+                import juchang8_qu as QU
+                if QU.is_non_4k_text(up):
+                    continue
+                tag = "4K原画" if ("4K" in up or "2160" in up or "UHD" in up) else "4K超清"
                 out.append({"keyword": keyword, "pan_type": pt,
                             "share_url": f"https://pan.quark.cn/s/{pwd}" if pt == "quark" else f"https://drive.uc.cn/s/{pwd}",
                             "pwd_id": pwd, "passcode": pw, "title": note[:120], "quality_tag": tag,
@@ -981,6 +984,15 @@ def init_pan_advanced_db():
                 WHERE id NOT IN (
                     SELECT MAX(id) FROM pan_shares_index GROUP BY pan_type, pwd_id
                 )
+            """)
+            # 移除明确标注为 1080P/720P 且不含 4K/2160P 的非 4K 索引记录
+            conn.execute("""
+                DELETE FROM pan_shares_index
+                WHERE (UPPER(coalesce(quality_tag,'') || ' ' || coalesce(title,'')) LIKE '%1080%'
+                    OR UPPER(coalesce(quality_tag,'') || ' ' || coalesce(title,'')) LIKE '%720P%')
+                  AND UPPER(coalesce(quality_tag,'') || ' ' || coalesce(title,'')) NOT LIKE '%4K%'
+                  AND UPPER(coalesce(quality_tag,'') || ' ' || coalesce(title,'')) NOT LIKE '%2160%'
+                  AND UPPER(coalesce(quality_tag,'') || ' ' || coalesce(title,'')) NOT LIKE '%UHD%'
             """)
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_pan_shares_type_pwd ON pan_shares_index(pan_type, pwd_id)")
         except Exception as e:
@@ -1104,8 +1116,8 @@ def rank_pan_share(s):
     """
     tag = ((s.get("quality_tag") or "") + " " + (s.get("title") or "") + " " + (s.get("share_url") or "")).upper()
     score = 0
-    if "4K" in tag or "2160P" in tag: score += 100
-    elif "1080P" in tag: score += 40
+    if "4K" in tag or "2160P" in tag or "UHD" in tag: score += 100
+    elif "1080" in tag or "720P" in tag: score -= 1000
 
     if "SDR" in tag or "MAXPLUS" in tag: score += 80
     elif "HDR10" in tag or ("DV" in tag and "HDR" in tag): score += 50
@@ -1209,8 +1221,10 @@ def rank_video_file(f):
             if sub_m and _norm_title(sub_m.group(1)) in norm_mt:
                 score += 250
 
-    if "2160p" in name or "4k" in name: score += 100
-    elif "1080p" in name: score += 40
+    if "2160p" in match_text or "4k" in match_text or "3840" in match_text or "uhd" in match_text:
+        score += 100
+    elif re.search(r"(?<![0-9])(1080[pi]?|720p|540p|480p)(?![0-9])", match_text):
+        score -= 800
 
     cp = color_profile(name)
     if cp == "sdr": score += 80
@@ -1593,9 +1607,9 @@ def _old_auto_transfer_and_play_quark(pwd_id, cookie, passcode=""):
         return {"ok": False, "error": "夸克转存任务没有返回文件（可能网盘空间不足或转存次数受限）"}
     saved_fid = saved_fids[0]
 
-    # 4. 记录到转存表 (设定 24 小时后自动清理)
+    # 4. 记录到转存表 (设定 6 小时后自动清理)
     now = int(time.time())
-    expires_at = now + 86400
+    expires_at = now + TRANSFER_TTL_SECONDS
     with _db() as conn:
         conn.execute("""
         INSERT INTO pan_transfers (pan_type, file_fid, file_name, pdir_fid, status, created_at, expires_at)
@@ -1740,12 +1754,25 @@ def auto_transfer_and_play_115(pwd_id, cookie, passcode=""):
                 except Exception:
                     pass
 
+    # 过滤掉明确标注为 1080P/720P 的非 4K 视频文件（网盘播放严格只播真 4K）
+    import juchang8_qu as QU
+    if video_files:
+        video_files = [
+            f for f in video_files
+            if not QU.is_non_4k_text(f"{f.get('_path') or ''} {f.get('n') or f.get('file_name') or ''}")
+        ]
+        if not video_files:
+            with _db() as conn:
+                conn.execute("DELETE FROM pan_shares_index WHERE pwd_id=?", (share_code,))
+                conn.commit()
+            return {"ok": False, "error": "115分享内仅有1080P/非4K资源，已自动跳过并切下一条源"}
+
     # 智能优选：首选 4K/2160p 原画且在浏览器中色彩绝对正常不偏色的视频版本（SDR/MAXPLUS/HDR10，杜绝纯杜比视界DV Profile 5的绿紫偏色）
     if video_files:
         video_files.sort(key=rank_video_file, reverse=True)
         target_file = video_files[0]
     else:
-        target_file = file_list[0] if file_list else None
+        target_file = None
 
     if not target_file:
         return {"ok": False, "error": "115分享内未找到可用视频文件"}
@@ -1779,25 +1806,31 @@ def auto_transfer_and_play_115(pwd_id, cookie, passcode=""):
             }, headers=headers, timeout=8).json()
             # 转存成功或提示“文件已接收”均代表文件已在个人盘中
             if rec_res.get("state") or rec_res.get("errno") == 4200045:
-                now = int(time.time())
-                with _db() as conn:
-                    conn.execute("""
-                    INSERT INTO pan_transfers (pan_type, file_fid, file_name, pdir_fid, status, created_at, expires_at)
-                    VALUES ('115', ?, ?, '0', 'saved', ?, ?)
-                    """, (str(file_id or share_code), file_name, now, now + 86400))
-                    conn.commit()
-
-                # 转存后搜索提取个人 pick_code
+                saved_personal_fid = str(file_id or share_code)
+                saved_personal_pid = "0"
+                # 转存后搜索提取个人 pick_code 及个人盘内真实 fid（便于彻底删除）
                 try:
                     import urllib.parse
                     s_url = f"https://webapi.115.com/files/search?search_value={urllib.parse.quote(file_name)}"
                     s_res = requests.get(s_url, headers=headers, timeout=6).json()
                     if s_res.get("state") and s_res.get("data"):
                         items = s_res["data"] or []
-                        if items and items[0].get("pc"):
-                            pick_code = items[0]["pc"]
+                        if items:
+                            if items[0].get("pc"):
+                                pick_code = items[0]["pc"]
+                            if items[0].get("fid"):
+                                saved_personal_fid = str(items[0]["fid"])
+                            if items[0].get("cid") is not None:
+                                saved_personal_pid = str(items[0]["cid"])
                 except Exception:
                     pass
+                now = int(time.time())
+                with _db() as conn:
+                    conn.execute("""
+                    INSERT INTO pan_transfers (pan_type, file_fid, file_name, pdir_fid, status, created_at, expires_at)
+                    VALUES ('115', ?, ?, ?, 'saved', ?, ?)
+                    """, (saved_personal_fid, file_name, saved_personal_pid, now, now + TRANSFER_TTL_SECONDS))
+                    conn.commit()
         except Exception:
             pass
 
@@ -1827,55 +1860,204 @@ def auto_transfer_and_play_115(pwd_id, cookie, passcode=""):
     return {"ok": False, "error": "未能提取115视频流（115官方要求绑定已登录的115个人网盘账号方可转存与在线播放原画）"}
 
 
-# ================= 全自动清理守护：24小时过期文件与清空回收站 =================
+# ================= 全自动清理守护：6小时定时彻底清理（含清空所有网盘回收站） =================
 
-def purge_expired_transfers(force_all=False):
-    """自动清理守护任务：
-    1. 查询超过 24 小时的转存文件（或 force_all 立即强制清空）；
-    2. 调用网盘删除接口彻底移除临时文件（force_all 时同时清理 /__Juchang8Temp__/ 历史残留）。
+TRANSFER_TTL_SECONDS = 6 * 3600       # 转存临时文件有效期：6 小时
+PURGE_INTERVAL_SECONDS = 6 * 3600     # 后台自动清理周期：每 6 小时
+_auto_purge_started = False
+
+
+def _headers_115(cookie):
+    return {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 115Browser/23.9.3.2",
+        "Referer": "https://115.com/",
+        "Origin": "https://115.com",
+        "X-Requested-With": "XMLHttpRequest",
+        "Cookie": cookie,
+    }
+
+
+def empty_recycle_bin_115(cookie):
+    """清空 115 网盘回收站（彻底删除释放空间）"""
+    if not cookie:
+        return False
+    headers = _headers_115(cookie)
+    ok = False
+    try:
+        # 方式 1：直接清空回收站（未设回收站密码时立即生效）
+        r = requests.post("https://webapi.115.com/rb/clean", data={"password": ""}, headers=headers, timeout=10).json()
+        if r.get("state") or r.get("errno") == 0:
+            ok = True
+        else:
+            # 方式 2：分页读取回收站 rid 批量彻底删除
+            for _ in range(5):
+                lr = requests.get("https://webapi.115.com/rb", params={"aid": 7, "cid": 0, "offset": 0, "limit": 100}, headers=headers, timeout=10).json()
+                items = lr.get("data") or []
+                if isinstance(items, dict):
+                    items = items.get("list") or []
+                rids = [str(it.get("id") or it.get("rid")) for it in items if isinstance(it, dict) and (it.get("id") or it.get("rid"))]
+                if not rids:
+                    ok = True
+                    break
+                payload = {"rid": ",".join(rids)}
+                for idx, rid in enumerate(rids):
+                    payload[f"rid[{idx}]"] = rid
+                dr = requests.post("https://webapi.115.com/rb/del", data=payload, headers=headers, timeout=10).json()
+                if dr.get("state") or dr.get("errno") == 0:
+                    ok = True
+                if len(rids) < 100:
+                    break
+    except Exception as e:
+        print(f"[KanjuPan] 清空 115 回收站异常: {e}")
+    return ok
+
+
+def delete_files_115(cookie, rows, empty_trash=True):
+    """删除 115 网盘临时转存文件并清空回收站"""
+    if not cookie or not rows:
+        return 0
+    import urllib.parse
+    headers = _headers_115(cookie)
+    deleted = 0
+    try:
+        by_pid = {}
+        for r in rows:
+            fid = str(r["file_fid"] or "").strip()
+            pid = str(r["pdir_fid"] or "0").strip() or "0"
+            fname = (r["file_name"] or "").strip()
+            # 兼容历史记录：若 fid 非纯数字或找不到，按文件名检索个人盘内真实 fid
+            if (not fid.isdigit()) and fname:
+                try:
+                    sr = requests.get(f"https://webapi.115.com/files/search?search_value={urllib.parse.quote(fname)}", headers=headers, timeout=6).json()
+                    for it in (sr.get("data") or []):
+                        if it.get("fid"):
+                            fid = str(it["fid"])
+                            if it.get("cid") is not None:
+                                pid = str(it["cid"])
+                            break
+                except Exception:
+                    pass
+            if fid and fid.isdigit():
+                by_pid.setdefault(pid, []).append(fid)
+
+        for pid, fids in by_pid.items():
+            for i in range(0, len(fids), 50):
+                batch = fids[i:i + 50]
+                payload = {"pid": pid, "ignore_warn": "1"}
+                for idx, fid in enumerate(batch):
+                    payload[f"fid[{idx}]"] = fid
+                dr = requests.post("https://webapi.115.com/rb/delete", data=payload, headers=headers, timeout=10).json()
+                if dr.get("state") or dr.get("errno") == 0:
+                    deleted += len(batch)
+    except Exception as e:
+        print(f"[KanjuPan] 删除 115 临时文件异常: {e}")
+    if empty_trash:
+        empty_recycle_bin_115(cookie)
+    return deleted
+
+
+def purge_expired_transfers(force_all=False, empty_recycle=True):
+    """全网盘自动清理守护任务：
+    1. 将旧记录过期上限统一对齐为 6 小时，查询已过期转存文件（或 force_all 强制全清）；
+    2. 覆盖所有已配置网盘（夸克 / UC / 115）：删除临时转存文件，并彻底清空各网盘回收站；
+    3. force_all 时同时清理夸克/UC 的 /__Juchang8Temp__/ 历史残留。
     """
     init_pan_advanced_db()
     now = int(time.time())
     with _db() as conn:
+        # 统一将历史 24h 记录的 expires_at 收敛到不超过 created_at + 6 小时
+        conn.execute(
+            "UPDATE pan_transfers SET expires_at = created_at + ? WHERE status='saved' AND created_at > 0 AND expires_at > created_at + ?",
+            (TRANSFER_TTL_SECONDS, TRANSFER_TTL_SECONDS),
+        )
+        conn.commit()
+
         if force_all:
             rows = conn.execute("SELECT * FROM pan_transfers WHERE status='saved'").fetchall()
         else:
             rows = conn.execute("SELECT * FROM pan_transfers WHERE status='saved' AND expires_at<=?", (now,)).fetchall()
 
         purged_count = 0
-        import juchang8_qu as QU
-        by_pan = {}
-        for r in rows:
-            if r["file_fid"]:
-                by_pan.setdefault((r["pan_type"] or "quark").lower(), []).append(r["file_fid"])
-        for pt, fids in by_pan.items():
-            if pt in ("quark", "uc"):
-                acc = conn.execute("SELECT cookie FROM pan_accounts WHERE pan_type=? AND status='active' ORDER BY id DESC LIMIT 1", (pt,)).fetchone()
-                if acc and acc["cookie"]:
-                    QU.delete_files(pt, acc["cookie"], fids)
-
-        # force_all 时额外清掉 /__Juchang8Temp__/ 下未登记的残留文件（不碰根目录个人文件）
         orphan_purged = 0
-        if force_all:
-            for pt in ("quark", "uc"):
-                acc = conn.execute("SELECT cookie FROM pan_accounts WHERE pan_type=? AND status='active' ORDER BY id DESC LIMIT 1", (pt,)).fetchone()
-                if acc and acc["cookie"]:
-                    orphan_purged += QU.purge_temp_dir(pt, acc["cookie"])
+        recycled_pans = []
+        import juchang8_qu as QU
 
-        if not rows and not orphan_purged:
-            return {"ok": True, "purged_count": 0, "message": "当前没有需要清理的过期文件"}
+        by_pan_rows = {}
+        for r in rows:
+            pt = (r["pan_type"] or "quark").lower()
+            by_pan_rows.setdefault(pt, []).append(r)
+
+        # 获取所有已激活网盘账号（确保所有网盘都执行删除 + 清空回收站）
+        active_accounts = {}
+        for acc in conn.execute("SELECT pan_type, cookie FROM pan_accounts WHERE status='active' ORDER BY id DESC").fetchall():
+            pt = (acc["pan_type"] or "").lower()
+            if pt and acc["cookie"] and pt not in active_accounts:
+                active_accounts[pt] = acc["cookie"]
+
+        for pt, cookie in active_accounts.items():
+            pan_rows = by_pan_rows.get(pt) or []
+            if pt in ("quark", "uc"):
+                fids = [r["file_fid"] for r in pan_rows if r["file_fid"]]
+                if fids:
+                    QU.delete_files(pt, cookie, fids, empty_trash=False)
+                if force_all:
+                    orphan_purged += QU.purge_temp_dir(pt, cookie, empty_trash=False)
+                if empty_recycle:
+                    if QU.empty_recycle_bin(pt, cookie):
+                        recycled_pans.append(pt)
+            elif pt == "115":
+                if pan_rows:
+                    delete_files_115(cookie, pan_rows, empty_trash=False)
+                if empty_recycle:
+                    if empty_recycle_bin_115(cookie):
+                        recycled_pans.append(pt)
 
         # 更新数据库状态
         for r in rows:
             conn.execute("UPDATE pan_transfers SET status='purged' WHERE id=?", (r["id"],))
             purged_count += 1
         conn.commit()
+
         total_purged = purged_count + orphan_purged
+        if not rows and not orphan_purged:
+            msg = "当前没有需要清理的过期文件"
+            if recycled_pans:
+                msg += f"（已清空回收站: {', '.join(recycled_pans)}）"
+            return {"ok": True, "purged_count": 0, "recycled_pans": recycled_pans, "message": msg}
+
+        msg = f"成功彻底清理 {total_purged} 个网盘临时转存文件"
+        if recycled_pans:
+            msg += f"，并已清空回收站（{', '.join(recycled_pans)}）"
         return {
             "ok": True,
             "purged_count": total_purged,
-            "message": f"成功清理 {total_purged} 个网盘临时转存文件！"
+            "recycled_pans": recycled_pans,
+            "message": msg,
         }
+
+
+def start_auto_purge_daemon():
+    """启动后台守护线程：每 6 小时自动彻底清理所有网盘的过期转存文件并清空回收站"""
+    global _auto_purge_started
+    if _auto_purge_started:
+        return
+    _auto_purge_started = True
+    import threading
+
+    def _loop():
+        # 启动后等待 60 秒执行首次巡检，之后每 6 小时执行一次
+        time.sleep(60)
+        while True:
+            try:
+                res = purge_expired_transfers(force_all=False, empty_recycle=True)
+                print(f"[KanjuPan] 定时清理完成(每6小时): {res.get('message')}")
+            except Exception as e:
+                print(f"[KanjuPan] 定时清理异常: {e}")
+            time.sleep(PURGE_INTERVAL_SECONDS)
+
+    t = threading.Thread(target=_loop, name="pan-auto-purge-6h", daemon=True)
+    t.start()
+    print("[KanjuPan] 已启动全网盘定时清理守护线程（每 6 小时彻底删除过期转存并清空回收站）")
 
 
 def get_transfer_stats():

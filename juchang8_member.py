@@ -381,27 +381,113 @@ def fav_has(uid, cid):
 
 
 # ---------------- 历史 ----------------
+def _ensure_history_cols(c):
+    cols = {r[1] for r in c.execute("PRAGMA table_info(history)").fetchall()}
+    for col in ("line_id", "line_label", "play_from", "pan_pwd_id"):
+        if col not in cols:
+            c.execute(f"ALTER TABLE history ADD COLUMN {col} TEXT DEFAULT ''")
+
+
 def hist_list(uid, limit=60):
     c = _conn()
     try:
+        _ensure_history_cols(c)
         rows = [dict(r) for r in c.execute(
-            "SELECT cid,title,poster,episode,position,duration,updated_at FROM history "
+            "SELECT cid,title,poster,episode,position,duration,updated_at,line_id,line_label,play_from,pan_pwd_id FROM history "
             "WHERE uid=? ORDER BY updated_at DESC LIMIT ?", (uid, limit))]
         return rows
     finally:
         c.close()
 
 
-def hist_put(uid, cid, title="", poster="", episode="", position=0, duration=0):
+def hist_put(uid, cid, title="", poster="", episode="", position=0, duration=0,
+             line_id="", line_label="", play_from="", pan_pwd_id=""):
     c = _conn()
     try:
+        _ensure_history_cols(c)
         c.execute(
-            "INSERT INTO history(uid,cid,title,poster,episode,position,duration,updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(uid,cid) DO UPDATE SET "
-            "title=excluded.title, poster=excluded.poster, episode=excluded.episode, "
-            "position=excluded.position, duration=excluded.duration, updated_at=excluded.updated_at",
-            (uid, str(cid), title, poster, episode, float(position or 0), float(duration or 0), int(time.time())))
+            "INSERT INTO history(uid,cid,title,poster,episode,position,duration,updated_at,line_id,line_label,play_from,pan_pwd_id) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(uid,cid) DO UPDATE SET "
+            "title=CASE WHEN excluded.title!='' THEN excluded.title ELSE history.title END, "
+            "poster=CASE WHEN excluded.poster!='' THEN excluded.poster ELSE history.poster END, "
+            "episode=CASE WHEN excluded.episode!='' THEN excluded.episode ELSE history.episode END, "
+            "position=excluded.position, duration=excluded.duration, updated_at=excluded.updated_at, "
+            "line_id=CASE WHEN excluded.line_id!='' THEN excluded.line_id ELSE history.line_id END, "
+            "line_label=CASE WHEN excluded.line_label!='' THEN excluded.line_label ELSE history.line_label END, "
+            "play_from=CASE WHEN excluded.play_from!='' THEN excluded.play_from ELSE history.play_from END, "
+            "pan_pwd_id=CASE WHEN excluded.pan_pwd_id!='' THEN excluded.pan_pwd_id ELSE history.pan_pwd_id END",
+            (uid, str(cid), title or "", poster or "", episode or "",
+             float(position or 0), float(duration or 0), int(time.time()),
+             line_id or "", line_label or "", play_from or "", pan_pwd_id or ""))
         c.commit()
+    finally:
+        c.close()
+
+
+def hist_save_line(uid, cid="", title="", line_id="", line_label="", play_from="", pan_pwd_id=""):
+    """记录某影片上次实际播放使用的片源/线路，供从播放历史续播时精准恢复同一片源"""
+    cid_s = str(cid or "").strip()
+    title_s = (title or "").strip()
+    if not (line_id or play_from or pan_pwd_id):
+        return
+    if not cid_s and not title_s:
+        return
+    key_cid = cid_s if cid_s else f"title:{title_s}"
+    uid_i = int(uid) if uid is not None else 0
+    c = _conn()
+    try:
+        _ensure_history_cols(c)
+        now = int(time.time())
+        c.execute(
+            "INSERT INTO history(uid,cid,title,poster,episode,position,duration,updated_at,line_id,line_label,play_from,pan_pwd_id) "
+            "VALUES(?,?,?,'','',0,0,?,?,?,?,?) ON CONFLICT(uid,cid) DO UPDATE SET "
+            "title=CASE WHEN excluded.title!='' THEN excluded.title ELSE history.title END, "
+            "updated_at=excluded.updated_at, "
+            "line_id=CASE WHEN excluded.line_id!='' THEN excluded.line_id ELSE history.line_id END, "
+            "line_label=CASE WHEN excluded.line_label!='' THEN excluded.line_label ELSE history.line_label END, "
+            "play_from=CASE WHEN excluded.play_from!='' THEN excluded.play_from ELSE history.play_from END, "
+            "pan_pwd_id=CASE WHEN excluded.pan_pwd_id!='' THEN excluded.pan_pwd_id ELSE history.pan_pwd_id END",
+            (uid_i, key_cid, title_s, now, line_id or "", line_label or "", play_from or "", pan_pwd_id or ""))
+        # 若同时有 cid 与 title，且存在另一条同片名记录，也同步更新其片源字段，确保 TV/Web/匿名均可命中
+        if cid_s and title_s:
+            c.execute(
+                "UPDATE history SET line_id=CASE WHEN ?!='' THEN ? ELSE line_id END, "
+                "line_label=CASE WHEN ?!='' THEN ? ELSE line_label END, "
+                "play_from=CASE WHEN ?!='' THEN ? ELSE play_from END, "
+                "pan_pwd_id=CASE WHEN ?!='' THEN ? ELSE pan_pwd_id END "
+                "WHERE uid=? AND title=? AND cid!=?",
+                (line_id or "", line_id or "", line_label or "", line_label or "",
+                 play_from or "", play_from or "", pan_pwd_id or "", pan_pwd_id or "",
+                 uid_i, title_s, key_cid))
+        c.commit()
+    finally:
+        c.close()
+
+
+def hist_get_line(uid=None, cid="", title=""):
+    """查询该影片上次播放的片源/线路信息（优先按 uid+cid，其次按 cid / title 兜底）"""
+    cid_s = str(cid or "").strip()
+    title_s = (title or "").strip()
+    if not cid_s and not title_s:
+        return None
+    c = _conn()
+    try:
+        _ensure_history_cols(c)
+        queries = []
+        if uid is not None:
+            if cid_s:
+                queries.append(("SELECT line_id,line_label,play_from,pan_pwd_id FROM history WHERE uid=? AND cid=? AND (line_id!='' OR play_from!='' OR pan_pwd_id!='') ORDER BY updated_at DESC LIMIT 1", (int(uid), cid_s)))
+            if title_s:
+                queries.append(("SELECT line_id,line_label,play_from,pan_pwd_id FROM history WHERE uid=? AND (title=? OR cid=?) AND (line_id!='' OR play_from!='' OR pan_pwd_id!='') ORDER BY updated_at DESC LIMIT 1", (int(uid), title_s, f"title:{title_s}")))
+        if cid_s:
+            queries.append(("SELECT line_id,line_label,play_from,pan_pwd_id FROM history WHERE cid=? AND (line_id!='' OR play_from!='' OR pan_pwd_id!='') ORDER BY updated_at DESC LIMIT 1", (cid_s,)))
+        if title_s:
+            queries.append(("SELECT line_id,line_label,play_from,pan_pwd_id FROM history WHERE (title=? OR cid=?) AND (line_id!='' OR play_from!='' OR pan_pwd_id!='') ORDER BY updated_at DESC LIMIT 1", (title_s, f"title:{title_s}")))
+        for sql, params in queries:
+            r = c.execute(sql, params).fetchone()
+            if r:
+                return dict(r)
+        return None
     finally:
         c.close()
 

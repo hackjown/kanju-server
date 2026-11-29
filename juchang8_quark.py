@@ -222,8 +222,11 @@ def search_quark_shares_for_movie(title):
                         if pwd_match:
                             passcode = pwd_match.group(1)
 
-                        # 智能打标签与画质识别
+                        # 智能打标签与画质识别（严格排除仅 1080P/720P 的非 4K 分享）
                         upper_text = (share_text + " " + item_title).upper()
+                        import juchang8_qu as QU
+                        if QU.is_non_4k_text(upper_text):
+                            continue
                         quality_tag = "4K原画"
                         if "SDR" in upper_text or "MAXPLUS" in upper_text:
                             quality_tag = "4K SDR色彩真实"

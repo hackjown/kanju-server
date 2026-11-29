@@ -339,34 +339,46 @@ def api_home():
 
 @app.route("/api/search")
 def api_search():
-    """KANJU_SEARCH_FIX: 用上游 query= 参数，标签取 suggestions[].label / target.variant_id"""
+    """搜索接口：优先调用 browse/catalog?q= 获取真实带海报大卡片，无结果兜底 suggest"""
     q = (request.args.get("q") or request.args.get("query") or "").strip()
     if not q:
-        return jsonify({"ok": False, "error": "缺少关键词"}), 400
-    path = "/v1/suggest?query=" + urllib.parse.quote(q) + "&limit=20&scope=public"
-    d, err = api_get(path, cache_key="search_" + hashlib.md5(q.encode()).hexdigest(), ttl=900)
-    if err:
-        return jsonify({"ok": False, "error": err}), 502
-    raw = d.get("items") or d.get("results") or d.get("suggestions") or []
+        return jsonify({"ok": False, "error": "缺少关键词", "items": [], "results": []}), 400
+    
+    # 1. 优先调用影视库检索接口
+    path = "/v1/browse/catalog?q=" + urllib.parse.quote(q) + "&limit=36&scope=public"
+    d, err = api_get(path, cache_key="search_cat_" + hashlib.md5(q.encode()).hexdigest(), ttl=900)
+    cards = (d.get("cards") or []) if (not err and isinstance(d, dict)) else []
+
+    # 2. 兜底词条联想
+    if not cards:
+        path_s = "/v1/suggest?query=" + urllib.parse.quote(q) + "&limit=20&scope=public"
+        sd, s_err = api_get(path_s, cache_key="search_sug_" + hashlib.md5(q.encode()).hexdigest(), ttl=900)
+        raw = (sd.get("items") or sd.get("results") or sd.get("suggestions") or []) if (not s_err and isinstance(sd, dict)) else []
+        for it in raw:
+            if not isinstance(it, dict): continue
+            tgt = it.get("target") or {}
+            title = it.get("label") or it.get("title") or it.get("prompt")
+            cid = tgt.get("variant_id") or it.get("catalog_id") or it.get("id")
+            cards.append({
+                "id": cid, "title": title, "poster_url": it.get("poster_url") or "",
+                "remarks": it.get("subtitle") or ""
+            })
+
     items = []
-    for it in raw:
-        if not isinstance(it, dict):
-            continue
-        tgt = it.get("target") or {}
-        title = it.get("label") or it.get("title") or it.get("prompt")
-        cid = tgt.get("variant_id") or it.get("catalog_id") or it.get("id")
-        sub = it.get("subtitle") or ""
-        year = None
-        m = re.match(r"(\d{4})", sub)
-        if m:
-            year = int(m.group(1))
-        items.append({"id": cid, "cid": cid, "title": title,
-                      "label": title, "subtitle": sub, "year": year,
-                      "poster": it.get("poster_url"),
-                      "kind": (it.get("plan") or {}).get("kind"),
-                      "remarks": sub,
-                      "playable": tgt.get("direct_playable")})
-    return jsonify({"ok": True, "q": q, "items": items, "count": len(items)})
+    for c in cards:
+        cid = c.get("id")
+        title = c.get("title")
+        sub = c.get("remarks") or (f"{c.get('year')} · {c.get('area')}" if c.get("year") else "")
+        poster = c.get("poster_url") or c.get("poster") or ""
+        items.append({
+            "id": cid, "cid": cid, "title": title,
+            "label": title, "subtitle": sub, "year": c.get("year"),
+            "poster": poster, "poster_url": poster,
+            "remarks": c.get("remarks") or "",
+            "score": c.get("rating") or c.get("score"),
+            "playable": True, "is_4k": True
+        })
+    return jsonify({"ok": True, "q": q, "items": items, "results": items, "count": len(items)})
 
 
 @app.route("/api/detail/<cid>")
@@ -468,6 +480,239 @@ def api_play(token):
                     "episodes": [_ep(e) for e in (d.get("episodes") or [])]})
 
 
+# ---------------- 车机会话与微信激励广告解锁系统 ----------------
+CAR_SESSIONS = {}
+CAR_USERS = {}
+WX_APPID = os.environ.get("WX_APPID", "wxeba479c6ddef7438")
+WX_SECRET = os.environ.get("WX_SECRET", "")
+WX_AD_UNIT_ID = os.environ.get("WX_AD_UNIT_ID", "adunit-f64d595adc890de6")
+JWT_SECRET = os.environ.get("JWT_SECRET", "")
+CAR_DOMAIN = os.environ.get("CAR_DOMAIN", "car.198386.xyz")
+
+def generate_car_token(openid):
+    payload = f"{openid}:{int(time.time() * 1000)}"
+    sig = hmac.new(JWT_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()[:32]
+    import base64
+    return f"{base64.b64encode(payload.encode()).decode()}.{sig}"
+
+def verify_car_token(tok):
+    if not tok or "." not in tok:
+        return None
+    try:
+        import base64
+        b64_p, sig = tok.split(".", 1)
+        payload = base64.b64decode(b64_p).decode()
+        openid = payload.split(":", 1)[0]
+        expected = hmac.new(JWT_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()[:32]
+        if sig == expected:
+            return openid
+    except Exception:
+        pass
+    return None
+
+@app.route("/api/qrcode")
+def api_qrcode():
+    text = request.args.get("text") or request.args.get("url") or f"https://{CAR_DOMAIN}/scan/"
+    try:
+        import qrcode, qrcode.image.svg, io
+        factory = qrcode.image.svg.SvgPathImage
+        img = qrcode.make(text, image_factory=factory)
+        buf = io.BytesIO()
+        img.save(buf)
+        svg_bytes = buf.getvalue()
+        return Response(svg_bytes, mimetype="image/svg+xml", headers={"Cache-Control": "public, max-age=60"})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+@app.route("/api/auth/session/create", methods=["POST"])
+def api_car_session_create():
+    action = request.args.get("action") or "login"
+    sid = f"sid_{int(time.time()*1000)}_{secrets.token_hex(4)}"
+    qr_url = f"https://{CAR_DOMAIN}/scan/?sid={sid}&action={action}"
+    CAR_SESSIONS[sid] = {
+        "sid": sid,
+        "action": action,
+        "status": "pending",
+        "created_at": time.time()
+    }
+    return jsonify({"ok": True, "sid": sid, "qr_url": qr_url})
+
+@app.route("/api/auth/session/status")
+def api_car_session_status():
+    sid = request.args.get("sid")
+    if not sid or sid not in CAR_SESSIONS:
+        return jsonify({"ok": True, "status": "pending"})
+    return jsonify({"ok": True, **CAR_SESSIONS[sid]})
+
+@app.route("/api/auth/wechat/login", methods=["POST"])
+def api_car_wechat_login():
+    data = request.get_json(silent=True) or {}
+    code = data.get("code")
+    sid = data.get("sid") or ""
+    if not code:
+        return jsonify({"ok": False, "error": "缺少 code 凭证"}), 400
+    try:
+        wx_url = f"https://api.weixin.qq.com/sns/jscode2session?appid={WX_APPID}&secret={WX_SECRET}&js_code={code}&grant_type=authorization_code"
+        r = requests.get(wx_url, timeout=8)
+        wxd = r.json()
+        openid = wxd.get("openid")
+        if not openid:
+            return jsonify({"ok": False, "error": wxd.get("errmsg") or "微信登录失败", "errcode": wxd.get("errcode")}), 400
+        
+        profile = CAR_USERS.get(openid)
+        is_new = False
+        now_ts = int(time.time() * 1000)
+        if not profile:
+            is_new = True
+            profile = {
+                "openid": openid,
+                "created_at": now_ts,
+                "quota_expire_at": now_ts + 7200 * 1000,
+                "ads_watched_total": 0
+            }
+            CAR_USERS[openid] = profile
+        
+        token = generate_car_token(openid)
+        if sid and sid in CAR_SESSIONS:
+            CAR_SESSIONS[sid].update({
+                "status": "bound",
+                "openid": openid,
+                "token": token,
+                "quota_expire_at": profile["quota_expire_at"],
+                "updated_at": now_ts
+            })
+        return jsonify({
+            "ok": True,
+            "openid": openid,
+            "token": token,
+            "quota_expire_at": profile["quota_expire_at"],
+            "is_new": is_new
+        })
+    except Exception as e:
+        return jsonify({"ok": False, "error": f"微信服务连接异常: {e}"}), 502
+
+@app.route("/api/ad/complete", methods=["POST"])
+def api_car_ad_complete():
+    data = request.get_json(silent=True) or {}
+    openid = data.get("openid")
+    sid = data.get("sid") or ""
+    ad_unit = data.get("ad_unit_id") or WX_AD_UNIT_ID
+    if not openid:
+        return jsonify({"ok": False, "error": "缺少 openid"}), 400
+    
+    now_ts = int(time.time() * 1000)
+    profile = CAR_USERS.get(openid) or {
+        "openid": openid,
+        "created_at": now_ts,
+        "quota_expire_at": 0,
+        "ads_watched_total": 0
+    }
+    cur_exp = max(now_ts, profile.get("quota_expire_at") or 0)
+    profile["quota_expire_at"] = cur_exp + 7200 * 1000
+    profile["ads_watched_total"] = (profile.get("ads_watched_total") or 0) + 1
+    CAR_USERS[openid] = profile
+
+    if sid and sid in CAR_SESSIONS:
+        CAR_SESSIONS[sid].update({
+            "status": "unlocked",
+            "openid": openid,
+            "quota_expire_at": profile["quota_expire_at"],
+            "ad_completed_at": now_ts
+        })
+    return jsonify({
+        "ok": True,
+        "quota_expire_at": profile["quota_expire_at"],
+        "unlocked_minutes": 120,
+        "ads_watched_total": profile["ads_watched_total"]
+    })
+
+@app.route("/api/user/status")
+def api_car_user_status():
+    auth_h = request.headers.get("Authorization") or ""
+    token = auth_h.replace("Bearer ", "").strip() or request.args.get("token") or ""
+    openid = verify_car_token(token) or request.args.get("openid")
+    if not openid:
+        return jsonify({"ok": False, "error": "未登录", "is_valid": False}), 401
+    profile = CAR_USERS.get(openid) or {}
+    q_exp = profile.get("quota_expire_at") or 0
+    now_ts = int(time.time() * 1000)
+    rem_sec = max(0, int((q_exp - now_ts) / 1000))
+    return jsonify({
+        "ok": True,
+        "openid": openid,
+        "quota_expire_at": q_exp,
+        "remaining_seconds": rem_sec,
+        "is_valid": rem_sec > 0
+    })
+
+@app.route("/scan/")
+def scan_page():
+    return """<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>剧场8 · 车机联动绑定</title>
+  <style>
+    body { background: #0b0e14; color: #fff; font-family: system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; margin: 0; text-align: center; padding: 20px; box-sizing: border-box; }
+    .card { background: #161b22; border: 1px solid #30363d; border-radius: 20px; padding: 32px 24px; max-width: 360px; width: 100%; }
+    .icon { font-size: 54px; margin-bottom: 12px; }
+    h2 { margin: 8px 0; font-size: 22px; color: #00e5ff; }
+    p { color: #8b949e; font-size: 14px; line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon">🚗</div>
+    <h2>剧场8 · 车载影院助手</h2>
+    <p>请使用<b>手机微信【扫一扫】</b>扫描车机大屏二维码打开小程序，自动完成绑定与看广告解锁！</p>
+    <div style="margin-top: 18px; padding: 12px 14px; border-radius: 14px; background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.35); text-align: left; font-size: 11px; color: #94a3b8; line-height: 1.6;">
+      <strong style="color: #f59e0b; display: block; margin-bottom: 4px; font-size: 12px;">⚠️ 安全驾驶与行车免责声明：</strong>
+      1. 本服务仅供机动车在<b>驻车（P档停稳）</b>状态下或由<b>副驾驶/后排乘员</b>娱乐使用；<br>
+      2. 严禁驾驶员在驾车行驶途中（包括开启辅助驾驶时）分心观看视频；<br>
+      3. 驾驶员对行车安全负全部责任。因违规分心看视频导致的一切违章、事故或损失，均由驾驶人自行承担，与本平台无关。
+    </div>
+  </div>
+</body>
+</html>"""
+
+
+@app.route("/api/live/channels")
+def api_live_channels():
+    """全国高清电视直播列表接口 (64 路央视与省卫视)"""
+    try:
+        import urllib.request
+        req = urllib.request.Request("https://car.198386.xyz/api/live/channels", headers={"User-Agent": "kanju-local"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return Response(resp.read(), mimetype="application/json", headers={"Access-Control-Allow-Origin": "*"})
+    except Exception as e:
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.route("/live/<slug>.m3u8")
+def api_live_m3u8(slug):
+    """全国高清电视直播 HLS 实时流动态获取"""
+    try:
+        import urllib.request
+        req = urllib.request.Request(f"https://car.198386.xyz/live/{slug}.m3u8", headers={"User-Agent": "kanju-local"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return Response(resp.read(), mimetype="application/vnd.apple.mpegurl", headers={"Access-Control-Allow-Origin": "*"})
+    except Exception as e:
+        return Response(f"error: {e}", status=503)
+
+
+@app.route("/all.m3u")
+def api_all_m3u():
+    """IPTV 订阅源列表"""
+    try:
+        import urllib.request
+        req = urllib.request.Request("https://car.198386.xyz/all.m3u", headers={"User-Agent": "kanju-local"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return Response(resp.read(), mimetype="application/vnd.apple.mpegurl", headers={"Access-Control-Allow-Origin": "*"})
+    except Exception as e:
+        return Response(f"error: {e}", status=503)
+
+
 @app.route("/api/car/play/<path:token>")
 def api_car_play(token):
     """车机专属极速播放线路接口：
@@ -494,6 +739,22 @@ def api_car_play(token):
         if tok_cache:
             m_title = tok_cache.get("title") or ""
             ep_num = tok_cache.get("ep_num") or ep_num
+
+    # 免广告特权门禁核验
+    auth_h = request.headers.get("Authorization") or ""
+    u_token = auth_h.replace("Bearer ", "").strip() or request.args.get("user_token") or ""
+    u_openid = verify_car_token(u_token) or request.args.get("openid")
+
+    if u_openid:
+        u_prof = CAR_USERS.get(u_openid) or {}
+        has_quota = (u_prof.get("quota_expire_at") or 0) > int(time.time() * 1000)
+        if not has_quota and request.args.get("bypass_ad") != "1":
+            return jsonify({
+                "ok": False,
+                "need_ad": True,
+                "error": "观影时长已耗尽，请使用微信扫码观看广告免费解锁",
+                "ad_unit_id": WX_AD_UNIT_ID
+            }), 403
 
     # 1. 获取看剧上游原始线路并过滤掉所有网盘
     _sx = _session_extra()
@@ -764,6 +1025,21 @@ def _resolve_pan_ticket_line(ticket):
 
     line_id = meta.get("id") or f"local:pan:{pan_type}:1"
     label = meta.get("label") or f"{pan_type.upper()}网盘 · {res.get('quality') or '4K原画'}"
+    play_from = meta.get("play_from") or f"pan_{pan_type}"
+    # 记住本次实际解析成功的网盘片源，供播放历史续播时精准恢复同一片源
+    try:
+        u_cur = _me()
+        KM.hist_save_line(
+            u_cur["id"] if u_cur else 0,
+            cid=meta.get("cid") or "",
+            title=title,
+            line_id=line_id,
+            line_label=label,
+            play_from=play_from,
+            pan_pwd_id=pwd_id,
+        )
+    except Exception:
+        pass
     ep_count = 1
     try:
         ep_count = max(0, int(meta.get("episode_count") or 1))
@@ -779,7 +1055,7 @@ def _resolve_pan_ticket_line(ticket):
             "playback_source_id": line_id,
             "provider_id": "local_pan",
             "provider_name": label,
-            "play_from": meta.get("play_from") or f"pan_{pan_type}",
+            "play_from": play_from,
             "label": label,
             "display_label": label,
             "url": proxy_url,
@@ -1698,7 +1974,11 @@ def api_history():
     if not cid:
         return jsonify({"ok": False, "error": "缺 cid"}), 400
     KM.hist_put(u["id"], cid, d.get("title") or "", d.get("poster") or "",
-                d.get("episode") or "", d.get("position") or 0, d.get("duration") or 0)
+                d.get("episode") or "", d.get("position") or 0, d.get("duration") or 0,
+                line_id=d.get("line_id") or d.get("lineId") or "",
+                line_label=d.get("line_label") or d.get("lineLabel") or "",
+                play_from=d.get("play_from") or d.get("playFrom") or "",
+                pan_pwd_id=d.get("pan_pwd_id") or d.get("panPwdId") or "")
     return jsonify({"ok": True})
 
 
@@ -2914,7 +3194,10 @@ def proxy_v1(subpath):
                     KM.hist_put(uid, vid, op.get("title", ""), op.get("poster", ""),
                                 res.get("episodeId") or res.get("episode") or "",
                                 res.get("positionSeconds") or res.get("position") or 0,
-                                res.get("durationSeconds") or res.get("duration") or 0)
+                                res.get("durationSeconds") or res.get("duration") or 0,
+                                line_id=res.get("lineId") or res.get("line_id") or op.get("lineId") or op.get("line_id") or "",
+                                line_label=res.get("lineLabel") or res.get("line_label") or "",
+                                play_from=res.get("playFrom") or res.get("play_from") or "")
                     if op_id:
                         accepted.append(op_id)
                 elif op_id:
@@ -3363,12 +3646,43 @@ def proxy_v1(subpath):
             playable_pans = {pt for pt in ("115", "quark", "uc") if KPAN.has_playable_pan_account(pt)}
             is_movie = (isinstance(_cd, dict) and _cd.get("content_kind") == "movie") or (r.get("content_kind") == "movie")
             m_year = (_cd.get("year") if isinstance(_cd, dict) else None) or r.get("year")
+            hist_cid = cid_from_ref or ep_info.get("cid") or ""
+            _u_hist = _me()
+            last_hist = None
+            try:
+                last_hist = KM.hist_get_line(_u_hist["id"] if _u_hist else None, cid=hist_cid, title=m_title)
+            except Exception:
+                last_hist = None
             pan_shares = []
 
             if m_title:
-                # 1. 获取网盘资源 (115、夸克、UC)
+                # 1. 获取网盘资源 (115、夸克、UC)：严格只保留真 4K 资源，非 4K 资源直接剔除，按顺序走后续线路
                 try:
-                    pan_shares = _pan_search_budget(m_title, 5.0)
+                    import juchang8_qu as QU
+                    pan_shares = [
+                        s for s in (_pan_search_budget(m_title, 5.0) or [])
+                        if not QU.is_non_4k_text(f"{s.get('quality_tag') or ''} {s.get('title') or ''}")
+                    ]
+                    # 若历史记录里保存了上次播放的网盘分享（如夸克/115），确保该分享一定在候选首位（即使本次搜盘超时或顺序变化）
+                    if last_hist and last_hist.get("pan_pwd_id") and (last_hist.get("play_from") or "").startswith("pan_"):
+                        lpwd = last_hist["pan_pwd_id"].strip()
+                        lpt = last_hist["play_from"][4:].lower()
+                        if lpwd and lpt in playable_pans and not any((s.get("pwd_id") or "") == lpwd for s in pan_shares):
+                            lpass = ""
+                            try:
+                                with KPAN._db() as _hc:
+                                    _hr = _hc.execute("SELECT passcode, quality_tag, title FROM pan_shares_index WHERE pwd_id=? ORDER BY id DESC LIMIT 1", (lpwd,)).fetchone()
+                                    if _hr:
+                                        lpass = _hr["passcode"] or ""
+                            except Exception:
+                                pass
+                            pan_shares.insert(0, {
+                                "pan_type": lpt,
+                                "pwd_id": lpwd,
+                                "passcode": lpass,
+                                "quality_tag": "上次播放 · 4K原画",
+                                "title": m_title,
+                            })
                     if pan_shares:
                         # 已绑定账号的网盘优先排在前面，未绑定的排在后面且绝不自动置顶选中
                         pan_shares.sort(key=lambda x: (0 if (x.get("pan_type") or "quark").lower() in playable_pans else 1))
@@ -3407,11 +3721,12 @@ def proxy_v1(subpath):
                                     "resolve_required": False,
                                     "resolved": True,
                                     "selected": False,
-                                    "url": f"/api/pan/stream/{pwd}.m3u8?pan_type=115&passcode={s.get('passcode', '')}&title={urllib.parse.quote(m_title)}&year={m_year or ''}&ep={ep_num}&format=m3u8",
+                                    "url": f"/api/pan/stream/{pwd}.m3u8?pan_type=115&passcode={s.get('passcode', '')}&title={urllib.parse.quote(m_title)}&year={m_year or ''}&ep={ep_num}&cid={urllib.parse.quote(str(hist_cid))}&line_id={urllib.parse.quote(line_id)}&format=m3u8",
                                     "url_kind": "m3u8",
                                     "is_4k": True,
                                     "is_pan": True,
                                     "is_bound": is_bound,
+                                    "_pan_pwd_id": pwd,
                                 })
                             else:
                                 # 夸克 / UC 播放流可能是 m3u8 也可能是 mp4：改为 resolve_ticket 按需解析真实 url_kind，彻底杜绝协议错配
@@ -3421,6 +3736,7 @@ def proxy_v1(subpath):
                                     "passcode": s.get("passcode") or "",
                                     "title": m_title,
                                     "year": m_year,
+                                    "cid": hist_cid,
                                     "ep": None if is_movie else ep_num,
                                     "strict": (not is_movie) and bool(ep_num),
                                     "token": tok,
@@ -3447,6 +3763,7 @@ def proxy_v1(subpath):
                                     "is_4k": True,
                                     "is_pan": True,
                                     "is_bound": is_bound,
+                                    "_pan_pwd_id": pwd,
                                 })
                     else:
                         # 兜底注入引导入口，确保换源抽屉始终展示【☁️ 网盘专线】
@@ -3555,22 +3872,67 @@ def proxy_v1(subpath):
                 ordered_lines.append(l)
 
             # 5. 确定默认选中并置顶生效的第 1 条线路 (selected / default_priority)：
-            # 第一优先级：仅当该网盘类型确实已绑定可用账号且找到资源时，才默认选中对应网盘线路！
+            # 最高优先级：若播放历史记录了该影片上次播放的片源（如夸克网盘 / 115 / 指定线路），优先精准续播同一片源！
+            # 第一优先级：否则仅当该网盘类型确实已绑定可用账号且找到资源时，默认选中对应网盘线路！
             # 第二优先级：否则若有 剧场8 4K，选 剧场8 4K 第 1 条！
             # 第三优先级：否则若有我们的 4K 采集源，选 4K 采集源第 1 条！
             # 第四优先级：最后兜底选中普通采集源第 1 条！
             bound_pan_lines = [l for l in pan_lines if l.get("is_bound")]
             chosen_line = None
-            if bound_pan_lines:
-                chosen_line = bound_pan_lines[0]
-            elif juchang8_4k_lines:
-                chosen_line = juchang8_4k_lines[0]
-            elif collector_4k_lines:
-                chosen_line = collector_4k_lines[0]
-            elif normal_combined:
-                chosen_line = normal_combined[0]
-            elif ordered_lines:
-                chosen_line = ordered_lines[0]
+
+            if last_hist and ordered_lines:
+                lh_pwd = (last_hist.get("pan_pwd_id") or "").strip()
+                lh_id = (last_hist.get("line_id") or "").strip()
+                lh_pf = (last_hist.get("play_from") or "").strip()
+                lh_lbl = (last_hist.get("line_label") or "").strip()
+
+                def _usable(ln):
+                    return (not ln.get("is_pan")) or bool(ln.get("is_bound"))
+
+                # 1) 精确匹配网盘 share pwd_id（最精准，不受线路排序变化影响）
+                if lh_pwd:
+                    for ln in ordered_lines:
+                        if _usable(ln) and (ln.get("_pan_pwd_id") or "") == lh_pwd:
+                            chosen_line = ln
+                            break
+                # 2) 精确匹配 line_id
+                if not chosen_line and lh_id:
+                    for ln in ordered_lines:
+                        if _usable(ln) and (ln.get("id") or "") == lh_id:
+                            chosen_line = ln
+                            break
+                # 3) 匹配 play_from（例如 pan_quark / pan_115 / pan_uc）
+                if not chosen_line and lh_pf:
+                    for ln in ordered_lines:
+                        if _usable(ln) and (ln.get("play_from") or "") == lh_pf:
+                            chosen_line = ln
+                            break
+                # 4) 匹配 label
+                if not chosen_line and lh_lbl:
+                    for ln in ordered_lines:
+                        if _usable(ln) and (ln.get("label") or "") == lh_lbl:
+                            chosen_line = ln
+                            break
+
+                # 命中上次片源时，将其置顶到第 1 位，确保所有端（TV/Web/App）均默认续播上次片源
+                if chosen_line:
+                    ordered_lines = [chosen_line] + [x for x in ordered_lines if x is not chosen_line]
+                    chosen_line["preference_weight"] = 5000
+
+            for ln in ordered_lines:
+                ln.pop("_pan_pwd_id", None)
+
+            if not chosen_line:
+                if bound_pan_lines:
+                    chosen_line = bound_pan_lines[0]
+                elif juchang8_4k_lines:
+                    chosen_line = juchang8_4k_lines[0]
+                elif collector_4k_lines:
+                    chosen_line = collector_4k_lines[0]
+                elif normal_combined:
+                    chosen_line = normal_combined[0]
+                elif ordered_lines:
+                    chosen_line = ordered_lines[0]
 
             if chosen_line and not is_adult:
                 chosen_line["selected"] = True
@@ -3679,6 +4041,20 @@ def api_pan_stream_play(pwd_id):
         if not target_url and res.get("files"):
             target_url = res["files"][0].get("stream_url") or res["files"][0].get("url")
         if target_url:
+            # 记住本次实际播放成功的 115/网盘直链片源，供播放历史续播时恢复同一片源
+            try:
+                u_cur = _me()
+                KM.hist_save_line(
+                    u_cur["id"] if u_cur else 0,
+                    cid=request.args.get("cid") or "",
+                    title=title,
+                    line_id=request.args.get("line_id") or f"local:pan:{pan_type}:1",
+                    line_label="",
+                    play_from=f"pan_{pan_type}",
+                    pan_pwd_id=pwd_id,
+                )
+            except Exception:
+                pass
             ref = _pan_ref_for(pan_type, target_url)
             res_kind = (res.get("url_kind") or "").lower()
             is_m3u8_target = (".m3u8" in target_url.lower()) or (res_kind == "m3u8") or (not res_kind and fmt == "m3u8")
@@ -3700,19 +4076,9 @@ def api_pan_stream_play(pwd_id):
             resp.headers["Access-Control-Allow-Origin"] = "*"
             return resp
                 
-    # 优雅回退：若未绑定网盘或链接失效或非视频，秒级切回本地采集源 4K 蓝光流，保障播放不断流！
-    if title:
-        print(f"[KanjuPan] 播放直链未提取成功({res.get('error')})，自动平滑无缝降级至采集源4K蓝光: {title}")
-        try:
-            c_lines = KC.build_local_line_options(title)
-            if c_lines and c_lines[0].get("url"):
-                resp = redirect(c_lines[0]["url"], code=302)
-                resp.headers["Access-Control-Allow-Origin"] = "*"
-                return resp
-        except Exception as e:
-            print(f"[KanjuPan] fallback error: {e}")
-            
-    resp = jsonify({"error": "未能提取网盘播放流", "detail": res.get("error"), "hint": "可前往 /admin 扫码登录网盘"})
+    # 网盘未提取到真 4K 流时直接返回 502，交由前端播放器严格按既定梯队顺序切换（下一条网盘4K -> 剧场8 4K -> 本地4K采集 -> 普通1080P采集），绝不用 1080P 采集源冒充网盘 4K
+    print(f"[KanjuPan] 网盘真4K直链未提取成功({res.get('error')})，返回 502 交由播放器按顺序切换下一条线路: {title}")
+    resp = jsonify({"error": "未能提取网盘真4K播放流", "detail": res.get("error"), "hint": "可前往 /admin 扫码登录网盘 SVIP 账号"})
     resp.status_code = 502
     resp.headers["Access-Control-Allow-Origin"] = "*"
     return resp
@@ -4366,6 +4732,9 @@ def api_admin_quark_hub_search():
         return jsonify({"ok": False, "error": "搜索片名不能为空"}), 400
     res = KQ.search_quark_shares_for_movie(q)
     return jsonify({"ok": True, "query": q, "results": res})
+
+
+KPAN.start_auto_purge_daemon()
 
 
 if __name__ == "__main__":

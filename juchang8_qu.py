@@ -239,6 +239,19 @@ class _Sess:
 
 # ---------------- 文件判断 ----------------
 
+def is_4k_text(t):
+    u = (t or "").upper()
+    return any(k in u for k in ("4K", "2160P", "2160", "3840", "UHD"))
+
+
+def is_non_4k_text(t):
+    """明确标注了 1080P/720P/540P/480P 且不含 4K/2160P 标识"""
+    u = (t or "").upper()
+    if is_4k_text(u):
+        return False
+    return bool(re.search(r"(?<![0-9])(1080[PI]?|720P|540P|480P|1920\s*[X×]\s*1080|1280\s*[X×]\s*720)(?![0-9])", u))
+
+
 def is_video(f):
     name = (f.get("file_name") or "").lower()
     if any(name.endswith(e) for e in DISGUISED_EXTS):
@@ -254,7 +267,12 @@ def is_episode(f):
     if size and size < MIN_EP_BYTES:
         return False
     name = (f.get("file_name") or "").lower()
-    return not any(w in name for w in JUNK_WORDS)
+    if any(w in name for w in JUNK_WORDS):
+        return False
+    full_label = f"{f.get('_path') or ''} {f.get('file_name') or ''}"
+    if is_non_4k_text(full_label):
+        return False
+    return True
 
 
 def is_dir(f):
@@ -279,7 +297,7 @@ def share_token(pan, pwd_id, passcode="", cookie=""):
 
 
 def list_episodes(pan, pwd_id, stoken, cookie="", max_depth=3, max_dirs=12):
-    """递归列出分享内正片；返回 (首层列表, 正片列表, 错误)"""
+    """递归列出分享内 4K 正片（自动跳过 1080P/720P 子目录和文件）；返回 (首层列表, 正片列表, 错误)"""
     s = _Sess(pan, cookie)
     top, eps, err = [], [], None
     queue, seen = [("0", 0, "")], 0
@@ -303,12 +321,14 @@ def list_episodes(pan, pwd_id, stoken, cookie="", max_depth=3, max_dirs=12):
             if fid == "0":
                 top.extend(items)
             for f in items:
+                if dir_path:
+                    f["_path"] = dir_path
                 if is_episode(f):
-                    if dir_path:
-                        f["_path"] = dir_path
                     eps.append(f)
                 elif is_dir(f) and depth < max_depth:
                     sub_name = (f.get("file_name") or "").strip()
+                    if is_non_4k_text(sub_name):
+                        continue
                     next_path = f"{dir_path}/{sub_name}".strip("/") if sub_name else dir_path
                     queue.append((f.get("fid"), depth + 1, next_path))
             total = (d.get("metadata") or {}).get("_total") or 0
@@ -399,9 +419,29 @@ def _detect_stream_kind(url, fmt=""):
     return "mp4"
 
 
+def _probe_m3u8_resolution(s, url):
+    """抽检 m3u8 清单里的 RESOLUTION=WxH（用于接口未返回 width/height 时兜底验证真 4K）"""
+    try:
+        d = DRIVES.get(s.pan) or {}
+        h = {"User-Agent": d.get("ua") or "Mozilla/5.0", "Referer": d.get("ref") or "", "Cookie": s.cookie}
+        r = requests.get(url, headers=h, timeout=4)
+        if r.status_code == 200 and r.text:
+            best_w, best_h = 0, 0
+            for m in re.finditer(r"RESOLUTION=(\d+)x(\d+)", r.text, re.I):
+                mw, mh = int(m.group(1)), int(m.group(2))
+                if mw * mh > best_w * best_h:
+                    best_w, best_h = mw, mh
+            return best_w, best_h
+    except Exception:
+        pass
+    return 0, 0
+
+
 def _play_stream(s, fid):
-    """官方转码流：返回 (url, 清晰度说明或状态标记, url_kind['m3u8'|'mp4'])
-    若文件被网盘判定为非视频（如 code=21005 not video，典型防和谐假PNG头伪装），返回 (None, 'not_video', None)。
+    """官方转码流（严格真 4K 校验）：返回 (url, 清晰度说明或状态标记, url_kind['m3u8'|'mp4'])
+    - 非视频文件（code=21005 not video，假文件头伪装）返回 (None, 'not_video', None)
+    - 账号无 SVIP 权限导致 4K 档位 accessable=False 返回 (None, 'non_4k_vip', None)
+    - 视频最高清晰度不足真 4K（含 UC/夸克挂 4k 标签但实际仅 1080p/810p/720p 的伪 4K）返回 (None, 'non_4k:...', None)
     """
     try:
         p = s.req("POST", "/file/v2/play", body={"fid": fid, "resolutions": "normal,low,high,super,2k,4k",
@@ -415,23 +455,52 @@ def _play_stream(s, fid):
     vl = (p.get("data") or {}).get("video_list") or []
     order = {"4k": 6, "2k": 5, "super": 4, "high": 3, "normal": 2, "low": 1}
     best = None
+    has_any_stream = False
+    has_inaccessible_4k = False
+    max_non4k_desc = ""
     for v in vl:
         vi = v.get("video_info") or {}
         url = vi.get("url")
+        res_code = (v.get("resolution") or "").lower()
+        w = int(vi.get("width") or 0)
+        h = int(vi.get("height") or 0)
+        # 严格真 4K 像素校验：
+        # 只要接口返回了宽高 (w > 0 or h > 0)，必须满足 w >= 3200 或 h >= 1600（绝不轻信 UC/夸克的 4k 假标签）；
+        # 仅当接口未返回宽高时，先按 res_code == "4k" 候选，后面再抽检 m3u8 RESOLUTION。
+        if w > 0 or h > 0:
+            is_true_4k = (w >= 3200) or (h >= 1600)
+        else:
+            is_true_4k = (res_code == "4k")
         if not url or v.get("accessable") is False:
+            if is_true_4k or res_code == "4k":
+                has_inaccessible_4k = True
             continue
-        rk = order.get(v.get("resolution") or "", 0)
+        has_any_stream = True
+        if not is_true_4k:
+            desc = f"{res_code}({w}x{h})" if (w or h) else res_code
+            if not max_non4k_desc or (w * h > 0 and "x" not in max_non4k_desc):
+                max_non4k_desc = desc
+            continue
+        rk = order.get(res_code, 0)
         kind = _detect_stream_kind(url, vi.get("format"))
-        # 同清晰度优先 HLS m3u8，否则按清晰度从高到低选
-        score = (rk, 1 if kind == "m3u8" else 0)
+        score = (rk, 1 if kind == "m3u8" else 0, w * h)
         if not best or score > best[0]:
-            best = (score, url, v.get("resolution"), vi.get("height"), kind)
+            best = (score, url, res_code, w, h, kind)
     if not best:
+        if has_inaccessible_4k:
+            return None, "non_4k_vip", None
+        if has_any_stream:
+            return None, f"non_4k:{max_non4k_desc}", None
         return None, None, None
-    label = {"4k": "4K", "2k": "2K", "super": "超清", "high": "1080P", "normal": "720P", "low": "480P"}.get(best[2], best[2])
-    if best[3]:
-        label = f"{label}({best[3]}p)"
-    return best[1], f"官方转码 {label}", best[4]
+    bw, bh, bkind = best[3], best[4], best[5]
+    if bw == 0 and bh == 0 and bkind == "m3u8":
+        pw, ph = _probe_m3u8_resolution(s, best[1])
+        if pw > 0 or ph > 0:
+            bw, bh = pw, ph
+            if not (bw >= 3200 or bh >= 1600):
+                return None, f"non_4k:m3u8({bw}x{bh})", None
+    w_str = f"{bw}x{bh}" if (bw and bh) else (f"{bh}p" if bh else "4K")
+    return best[1], f"官方转码 4K({w_str})", bkind
 
 
 def _is_fake_header_stream(pan, url, cookie):
@@ -516,6 +585,13 @@ def transfer_and_play(pan, pwd_id, cookie, passcode=""):
             if label == "not_video":
                 print(f"[KanjuPan] {name}文件为防和谐伪装非视频(21005)，跳过以便自动切源: {fname}")
                 return {"ok": False, "error": f"{name}文件为防和谐伪装文件（带假文件头，无法转码播放）"}
+            if label == "non_4k_vip":
+                print(f"[KanjuPan] {name}账号无 SVIP 4K 权限（仅返回低清转码），跳过以便自动切下一条 4K 源: {fname}")
+                return {"ok": False, "error": f"{name}账号非 SVIP，无法提取真 4K 流，已自动切换下一条 4K 源"}
+            if isinstance(label, str) and label.startswith("non_4k"):
+                desc = label.split(":", 1)[1] if ":" in label else "非4K"
+                print(f"[KanjuPan] {name}视频非真 4K（最高仅 {desc}），跳过以便按顺序切下一条源: {fname}")
+                return {"ok": False, "error": f"{name}资源非真 4K（仅 {desc}），已自动切换下一条源"}
             if not url:
                 saved_fid = None          # 可能被手动删了，重新转存
 
@@ -542,29 +618,46 @@ def transfer_and_play(pan, pwd_id, cookie, passcode=""):
                 return {"ok": False, "error": f"{name}转存没有返回文件"}
             saved_fid = fids[0]
             newly_saved = True
+            ttl_sec = getattr(P, "TRANSFER_TTL_SECONDS", 6 * 3600)
             with P._db() as conn:
                 conn.execute("INSERT INTO pan_transfers (pan_type, file_fid, file_name, pdir_fid, status, created_at, expires_at, share_key) "
                              "VALUES (?, ?, ?, ?, 'saved', ?, ?, ?)",
-                             (pan, saved_fid, fname, to_dir or "0", now, now + 86400, f"{pwd_id}:{share_fid}"))
+                             (pan, saved_fid, fname, to_dir or "0", now, now + ttl_sec, f"{pwd_id}:{share_fid}"))
                 conn.commit()
             url, label, kind = _play_stream(s, saved_fid)
-            if label == "not_video":
-                # 刚转存即确认是假文件头伪装文件：立刻删掉临时文件省空间，直接失败以便快速切下一条源
+            if label == "not_video" or label == "non_4k_vip" or (isinstance(label, str) and label.startswith("non_4k")):
+                # 刚转存即确认是假文件头或非真 4K：立刻删掉临时文件省空间，直接失败以便按优先级顺序切下一条源
                 delete_files(pan, s.cookie, [saved_fid])
                 with P._db() as conn:
                     conn.execute("UPDATE pan_transfers SET status='purged' WHERE file_fid=?", (saved_fid,))
+                    if isinstance(label, str) and label.startswith("non_4k:") and len(eps) <= 1:
+                        conn.execute("DELETE FROM pan_shares_index WHERE pwd_id=?", (pwd_id,))
                     conn.commit()
-                print(f"[KanjuPan] {name}文件为防和谐伪装非视频(21005)，已清理并跳过: {fname}")
-                return {"ok": False, "error": f"{name}文件为防和谐伪装文件（带假文件头，无法转码播放）"}
+                if label == "not_video":
+                    print(f"[KanjuPan] {name}文件为防和谐伪装非视频(21005)，已清理并跳过: {fname}")
+                    return {"ok": False, "error": f"{name}文件为防和谐伪装文件（带假文件头，无法转码播放）"}
+                if label == "non_4k_vip":
+                    print(f"[KanjuPan] {name}账号无 SVIP 4K 权限，已清理并跳过: {fname}")
+                    return {"ok": False, "error": f"{name}账号非 SVIP，无法提取真 4K 流，已自动切换下一条 4K 源"}
+                desc = label.split(":", 1)[1] if ":" in label else "非4K"
+                print(f"[KanjuPan] {name}视频非真 4K（最高仅 {desc}），已清理并跳过: {fname}")
+                return {"ok": False, "error": f"{name}资源非真 4K（仅 {desc}），已自动切换下一条源"}
 
         if not url:
+            # 仅当文件明确带 4K/2160P 标识（且不含 1080p/720p 等非4K标记）且为 .mp4 原画时才允许原画直链兜底，否则按非 4K 跳过
+            full_label = f"{target.get('_path') or ''} {fname}"
+            if not (fname.lower().endswith(".mp4") and is_4k_text(full_label) and not is_non_4k_text(full_label)):
+                if newly_saved:
+                    delete_files(pan, s.cookie, [saved_fid])
+                print(f"[KanjuPan] {name}未生成 4K 转码流且非 4K MP4 原画，跳过以便切源: {fname}")
+                return {"ok": False, "error": f"{name}资源暂无可用真 4K 流，已自动切换下一条源"}
             url = _download_url(s, saved_fid)
             if url and _is_fake_header_stream(pan, url, s.cookie):
                 if newly_saved:
                     delete_files(pan, s.cookie, [saved_fid])
                 print(f"[KanjuPan] {name}原画直链检测到假图片/压缩包文件头，跳过: {fname}")
                 return {"ok": False, "error": f"{name}文件为防和谐伪装文件（带假文件头，浏览器无法解码）"}
-            label, kind = "原画直链", "mp4"
+            label, kind = "4K原画直链", "mp4"
         if not url:
             return {"ok": False, "error": f"{name}网盘没有返回播放地址（普通账号可能被限制）"}
         kind = kind or _detect_stream_kind(url)
@@ -578,7 +671,39 @@ def transfer_and_play(pan, pwd_id, cookie, passcode=""):
         s.save_cookie()
 
 
-def delete_files(pan, cookie, fids):
+def empty_recycle_bin(pan, cookie):
+    """清空夸克 / UC 网盘回收站（彻底删除释放空间），返回 True/False"""
+    if not cookie or pan not in DRIVES:
+        return False
+    s = _Sess(pan, cookie)
+    ok = False
+    try:
+        # 方式 1：select_mode=1 表示全选清空回收站
+        r = s.req("POST", "/file/recycle/remove", body={"select_mode": 1, "record_list": []})
+        if r.get("code") == 0 or r.get("status") == 200:
+            ok = True
+        else:
+            # 方式 2：分页读取回收站记录 ID 后按 select_mode=2 批量彻底删除
+            for _ in range(5):
+                lr = s.req("GET", "/file/recycle/list", params={"_page": 1, "_size": 200, "_sort": "file_type:asc,updated_at:desc"})
+                items = ((lr.get("data") or {}).get("list")) or []
+                rids = [it.get("record_id") or it.get("fid") for it in items if (it.get("record_id") or it.get("fid"))]
+                if not rids:
+                    ok = True
+                    break
+                dr = s.req("POST", "/file/recycle/remove", body={"select_mode": 2, "record_list": rids})
+                if dr.get("code") == 0 or dr.get("status") == 200:
+                    ok = True
+                if len(items) < 200:
+                    break
+    except Exception as e:
+        print(f"[KanjuPan] 清空 {pan} 回收站异常: {e}")
+    finally:
+        s.save_cookie()
+    return ok
+
+
+def delete_files(pan, cookie, fids, empty_trash=True):
     if not cookie or not fids:
         return
     s = _Sess(pan, cookie)
@@ -587,9 +712,11 @@ def delete_files(pan, cookie, fids):
     except Exception:
         pass
     s.save_cookie()
+    if empty_trash:
+        empty_recycle_bin(pan, cookie)
 
 
-def purge_temp_dir(pan, cookie):
+def purge_temp_dir(pan, cookie, empty_trash=True):
     """清空 /__Juchang8Temp__/ 目录下的残留临时文件（绝不触碰根目录个人文件），返回清理数量"""
     if not cookie or pan not in DRIVES:
         return 0
@@ -613,6 +740,8 @@ def purge_temp_dir(pan, cookie):
         print(f"[KanjuPan] 清理 {pan} 临时目录异常: {e}")
     finally:
         s.save_cookie()
+    if empty_trash and deleted > 0:
+        empty_recycle_bin(pan, cookie)
     return deleted
 
 

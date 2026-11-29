@@ -1212,7 +1212,10 @@ def _save_history(conn, p):
     _hist_last[key] = _now()
     try:
         KM.hist_put(uid, vid, p.get("title") or "", "", p.get("episode_label") or "",
-                    p.get("position_seconds") or 0, p.get("duration_seconds") or 0)
+                    p.get("position_seconds") or 0, p.get("duration_seconds") or 0,
+                    line_id=p.get("line_id") or p.get("selected_line_id") or p.get("playback_source_id") or "",
+                    line_label=p.get("line_label") or p.get("source_label") or "",
+                    play_from=p.get("play_from") or "")
     except Exception:
         pass
 
