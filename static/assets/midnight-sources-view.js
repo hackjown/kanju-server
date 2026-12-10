@@ -2,6 +2,7 @@ import { r as o, j as n } from "./react-vendor-P5XnYvWb.js";
 
 export function MidnightSourcesView({ active, sources }) {
   const scrollRef = o.useRef(null);
+  const skipCatFetchRef = o.useRef(false);
   const [selectedSource, setSelectedSource] = o.useState(null);
   const [categories, setCategories] = o.useState([]);
   const [activeCat, setActiveCat] = o.useState("");
@@ -30,14 +31,20 @@ export function MidnightSourcesView({ active, sources }) {
 
   o.useEffect(() => {
     if (!selectedSource) return;
+    if (skipCatFetchRef.current) {
+      skipCatFetchRef.current = false;
+      return;
+    }
     let alive = true;
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 22000);
     setLoading(true);
     setError("");
     const qs = new URLSearchParams({ page: String(page) });
     if (activeQuery) qs.set("q", activeQuery);
     else if (activeCat) qs.set("t", activeCat);
     if (refreshTick > 0) qs.set("refresh", "1");
-    fetch(`/api/midnight/sources/${selectedSource.id}/browse?${qs.toString()}`, { credentials: "include" })
+    fetch(`/api/midnight/sources/${selectedSource.id}/browse?${qs.toString()}`, { credentials: "include", signal: ctrl.signal })
       .then((r) => r.json())
       .then((d) => {
         if (!alive) return;
@@ -49,6 +56,7 @@ export function MidnightSourcesView({ active, sources }) {
           setPageCount(Math.max(1, Number(d.pagecount || 1)));
           setTotal(Number(d.total || 0));
           if (!activeQuery && !activeCat && d.active_type_id) {
+            skipCatFetchRef.current = true;
             setActiveCat(d.active_type_id);
           }
           try { window.localStorage.setItem("juchang8_last_adult_src", String(selectedSource.id)); } catch {}
@@ -58,9 +66,13 @@ export function MidnightSourcesView({ active, sources }) {
           setError((d && d.error) || "解析失败，请稍后重试");
         }
       })
-      .catch(() => { if (alive) { setItems([]); setError("请求采集源超时或失败"); } })
-      .finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
+      .catch((e) => {
+        if (alive) {
+          setError(e && e.name === "AbortError" ? "采集源响应超时（超过 22 秒），请点击重试或切换其他源" : "请求采集源超时或失败");
+        }
+      })
+      .finally(() => { window.clearTimeout(timer); if (alive) setLoading(false); });
+    return () => { alive = false; window.clearTimeout(timer); ctrl.abort(); };
   }, [selectedSource && selectedSource.id, activeCat, activeQuery, page, refreshTick]);
 
   if (!active) return null;

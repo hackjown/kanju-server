@@ -3592,6 +3592,37 @@ def proxy_v1(subpath):
         resp.headers["Access-Control-Allow-Origin"] = "*"
         return resp
 
+    if subpath.startswith("playback/adult-access/col_adult_") and request.method == "POST":
+        vid = subpath[len("playback/adult-access/"):].split("/")[0].strip()
+        u_mid = _me()
+        if not u_mid:
+            resp = jsonify({"ok": False, "error": {"code": "login_required", "message": "请先登录后观看午夜剧场"}})
+            resp.status_code = 401
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            return resp
+        if not KM.user_can_adult_source(u_mid):
+            resp = jsonify({"ok": False, "error": {"code": "forbidden", "message": "无权限访问午夜片源，请联系管理员开通"}})
+            resp.status_code = 403
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            return resp
+        res_mid, err_mid = KM.charge_midnight_movie(u_mid["id"], vid)
+        if err_mid:
+            resp = jsonify({"ok": False, "error": {"code": "insufficient_tokens", "message": err_mid}})
+            resp.status_code = 402
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            return resp
+        charged = int((res_mid or {}).get("charged") or 0)
+        resp = jsonify({
+            "ok": True,
+            "object": "playback.adult_access",
+            "variant_id": vid,
+            "authorized": True,
+            "already_unlocked": bool((res_mid or {}).get("already_unlocked")),
+            "quota_delta": {"used_tokens": charged},
+        })
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        return resp
+
     if subpath.startswith("playback/resolve/tok_col_adult_") and request.method == "GET":
         tok_raw = subpath[len("playback/resolve/tok_"):]
         parts = tok_raw.rsplit("_", 1)
@@ -5303,6 +5334,7 @@ def _start_home_feed_sync_daemon():
 
 
 KPAN.start_auto_purge_daemon()
+KC.start_adult_prewarm_daemon()
 _start_home_feed_sync_daemon()
 
 

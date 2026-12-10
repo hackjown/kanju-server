@@ -14,6 +14,7 @@ import time
 import json
 import hashlib
 import sqlite3
+import threading
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import requests
@@ -325,8 +326,149 @@ def get_source_categories(source_id, timeout=12, force_refresh=False):
     return []
 
 
-def browse_single_source(source_id, q="", type_id="", page=1, timeout=18, force_refresh=False):
-    """独立解析指定成人采集源（带磁盘持久化缓存：解析一次后直接秒进，同时返回分类与影片列表）"""
+def _warm_adult_vod_cache_from_items(src, items):
+    """把已解析（或磁盘缓存命中）的列表项同步写入 _ADULT_VOD_CACHE，确保点进原生播放器秒开"""
+    if not src or not isinstance(items, list):
+        return
+    now = int(time.time())
+    if len(_ADULT_VOD_CACHE) > 3000:
+        _ADULT_VOD_CACHE.clear()
+    for it in items:
+        vod_id_s = str(it.get("vod_id") or "").strip()
+        if not vod_id_s:
+            continue
+        vid_key = f"col_adult_{src['id']}_{vod_id_s}"
+        if vid_key in _ADULT_VOD_CACHE and _ADULT_VOD_CACHE[vid_key].get("expire_at", 0) > now:
+            continue
+        play_lines_raw = []
+        for pl in (it.get("lines") or []):
+            eps = [{"name": ep.get("name") or "正片", "url": ep.get("url") or ""} for ep in (pl.get("episodes") or []) if ep.get("url")]
+            if eps:
+                play_lines_raw.append({"from": pl.get("from") or "线路", "episodes": eps})
+        if not play_lines_raw:
+            continue
+        _ADULT_VOD_CACHE[vid_key] = {
+            "item": {
+                "source_id": src["id"],
+                "source_name": src["name"],
+                "source_key": src["key"],
+                "is_4k": int(src.get("is_4k") or 0),
+                "vod_id": vod_id_s,
+                "vod_name": (it.get("title") or "").strip(),
+                "vod_pic": (it.get("poster") or "").strip(),
+                "vod_actor": (it.get("actor") or "").strip(),
+                "vod_director": "",
+                "vod_year": (it.get("year") or "").strip(),
+                "vod_area": (it.get("area") or "").strip(),
+                "vod_remarks": (it.get("remarks") or "").strip(),
+                "vod_content": "",
+                "type_name": (it.get("type_name") or "").strip(),
+                "play_lines": play_lines_raw,
+            },
+            "expire_at": now + 86400,
+        }
+
+
+_PREFETCH_INFLIGHT = set()
+_PREFETCH_LOCK = threading.Lock()
+_PREWARM_INFLIGHT = set()
+_PREWARM_DAEMON_STARTED = False
+
+
+def _prefetch_next_pages_async(source_id, type_id, cur_page, pagecount):
+    """翻页预加载：用户浏览第 N 页时，后台静默缓存第 N+1、N+2 页到磁盘，点下一页 0ms 秒开"""
+    targets = [p for p in (cur_page + 1, cur_page + 2) if 1 <= p <= int(pagecount or 1)]
+    if not targets:
+        return
+    for pg in targets:
+        disk_key = f"page_{int(source_id)}_{type_id or 'all'}_none_{pg}.json"
+        if _disk_cache_get(disk_key, ttl=86400):
+            continue
+        inflight_key = (int(source_id), str(type_id or ""), int(pg))
+        with _PREFETCH_LOCK:
+            if inflight_key in _PREFETCH_INFLIGHT:
+                continue
+            _PREFETCH_INFLIGHT.add(inflight_key)
+
+        def _worker(sid=int(source_id), tid=str(type_id or ""), p=int(pg), ik=inflight_key):
+            try:
+                browse_single_source(sid, q="", type_id=tid, page=p, timeout=18, force_refresh=False, _prefetch=False)
+            except Exception:
+                pass
+            finally:
+                with _PREFETCH_LOCK:
+                    _PREFETCH_INFLIGHT.discard(ik)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+
+def prewarm_adult_source(source_id, max_cats=6, pages_per_cat=3):
+    """后台预解析成人采集源：添加源或服务启动时自动拉取分类 + 前几页并写入磁盘缓存，打开直接秒进"""
+    sid = int(source_id)
+    with _PREFETCH_LOCK:
+        if sid in _PREWARM_INFLIGHT:
+            return False
+        _PREWARM_INFLIGHT.add(sid)
+
+    def _run():
+        try:
+            cats = get_source_categories(sid, timeout=12, force_refresh=False)
+            if not cats:
+                return
+            tasks = []
+            for idx, c in enumerate(cats[:12]):
+                tid = c["type_id"]
+                n_pages = pages_per_cat if idx < max_cats else 1
+                for pg in range(1, n_pages + 1):
+                    disk_key = f"page_{sid}_{tid}_none_{pg}.json"
+                    if not _disk_cache_get(disk_key, ttl=86400):
+                        tasks.append((tid, pg))
+            if not tasks:
+                return
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                futs = [
+                    pool.submit(browse_single_source, sid, "", tid, pg, 18, False, False)
+                    for tid, pg in tasks
+                ]
+                for f in as_completed(futs):
+                    try:
+                        f.result()
+                    except Exception:
+                        pass
+            print(f"[AdultPrewarm] 成人源 {sid} 后台预解析完成（共预热 {len(tasks)} 页）", flush=True)
+        except Exception as e:
+            print(f"[AdultPrewarm] 成人源 {sid} 预解析异常: {e}", flush=True)
+        finally:
+            with _PREFETCH_LOCK:
+                _PREWARM_INFLIGHT.discard(sid)
+
+    threading.Thread(target=_run, daemon=True).start()
+    return True
+
+
+def start_adult_prewarm_daemon():
+    """启动午夜成人片源后台预解析守护线程（开机延迟 5 秒预热所有已启用成人源，每 6 小时自动保鲜）"""
+    global _PREWARM_DAEMON_STARTED
+    if _PREWARM_DAEMON_STARTED:
+        return
+    _PREWARM_DAEMON_STARTED = True
+
+    def _loop():
+        time.sleep(5)
+        while True:
+            try:
+                srcs = list_sources(include_disabled=False, adult_only=True)
+                for s in srcs:
+                    prewarm_adult_source(s["id"], max_cats=6, pages_per_cat=3)
+            except Exception:
+                pass
+            time.sleep(6 * 3600)
+
+    threading.Thread(target=_loop, daemon=True).start()
+
+
+def browse_single_source(source_id, q="", type_id="", page=1, timeout=18, force_refresh=False, _prefetch=True):
+    """独立解析指定成人采集源（带 24h 磁盘持久化缓存 + 自动预加载后两页：解析一次后秒开）"""
     src = next((s for s in list_sources(include_disabled=True) if s["id"] == int(source_id)), None)
     if not src:
         return {"ok": False, "error": "未找到该采集源"}
@@ -346,10 +488,13 @@ def browse_single_source(source_id, q="", type_id="", page=1, timeout=18, force_
     q_hash = hashlib.md5(q_s.encode("utf-8")).hexdigest()[:8] if q_s else "none"
     disk_key = f"page_{int(source_id)}_{tid_s or 'all'}_{q_hash}_{pg_i}.json"
     if not force_refresh:
-        cached = _disk_cache_get(disk_key, ttl=7200)
+        cached = _disk_cache_get(disk_key, ttl=86400)
         if isinstance(cached, dict) and cached.get("ok"):
             cached["categories"] = cats
             cached["active_type_id"] = tid_s
+            _warm_adult_vod_cache_from_items(src, cached.get("items") or [])
+            if _prefetch and not q_s:
+                _prefetch_next_pages_async(source_id, tid_s, pg_i, cached.get("pagecount") or 1)
             return cached
 
     sep = "&" if "?" in api_url else "?"
@@ -397,7 +542,7 @@ def browse_single_source(source_id, q="", type_id="", page=1, timeout=18, force_
                     "kind": kind,
                 })
             if eps:
-                lines.append({"from": pl.get("from") or "线路", "episodes": eps})
+                lines.append({"from": pl.get("play_from") or pl.get("from") or "线路", "episodes": eps})
         if not lines:
             continue
         vod_id_s = str(it.get("vod_id") or "")
@@ -449,6 +594,8 @@ def browse_single_source(source_id, q="", type_id="", page=1, timeout=18, force_
     }
     if items:
         _disk_cache_set(disk_key, result)
+        if _prefetch and not q_s:
+            _prefetch_next_pages_async(source_id, tid_s, pg_i, result["pagecount"])
     return result
 
 
@@ -517,12 +664,15 @@ def add_source(name, api_url, is_4k=0, is_custom=1, weight=50, category_mapping=
     key = "src_" + hashlib.md5(f"{api_url}_{time.time()}".encode()).hexdigest()[:8]
     now = int(time.time())
     with _db() as conn:
-        conn.execute("""
+        cur = conn.execute("""
         INSERT INTO collector_sources 
         (key, name, api_url, api_type, is_4k, is_adult, is_enabled, is_custom, weight, category_mapping, created_at)
         VALUES (?, ?, ?, 'maccms_json', ?, ?, 1, ?, ?, ?, ?)
         """, (key, name, api_url.strip(), 1 if is_4k else 0, 1 if is_adult else 0, is_custom, weight, category_mapping, now))
+        new_id = cur.lastrowid
         conn.commit()
+    if is_adult and new_id:
+        prewarm_adult_source(new_id, max_cats=6, pages_per_cat=3)
     return key
 
 
