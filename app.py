@@ -3643,27 +3643,30 @@ def proxy_v1(subpath):
         item = KC.get_adult_vod(vid)
         if not item:
             return jsonify({"ok": False, "error": "片源不存在或已失效"}), 404
+        # 跨所有已启用的成人采集源聚合同一部影片并实时并发测速：最快源默认排第 1，其余源全部放入「换源」列表
+        cross_lines = KC.find_adult_cross_source_lines(item, ep_idx=ep_idx, timeout=4.5)
         line_opts = []
-        for p_idx, pl in enumerate(item.get("play_lines") or []):
-            eps = pl.get("episodes") or []
-            if not eps:
-                continue
-            chosen_ep = eps[min(max(0, ep_idx - 1), len(eps) - 1)]
-            u_str = (chosen_ep.get("url") or "").strip()
-            if not u_str:
-                continue
-            uk = "m3u8" if ".m3u8" in u_str.lower() else ("mp4" if ".mp4" in u_str.lower() else "player")
+        for p_idx, cl in enumerate(cross_lines):
+            u_str = cl["url"]
+            uk = cl["url_kind"]
             play_u = (
                 f"/proxy?u={urllib.parse.quote(u_str, safe='')}&format=m3u8"
                 if uk == "m3u8"
                 else (f"/proxy?u={urllib.parse.quote(u_str, safe='')}" if uk == "mp4" else u_str)
             )
+            spd = int(cl.get("speed_ms") or 99999)
+            spd_tag = f"{spd}ms" if spd < 90000 else "备用"
+            fast_badge = " · 极速推荐" if (p_idx == 0 and len(cross_lines) > 1 and spd < 90000) else ""
+            ad_badge = "（已去广告）" if uk == "m3u8" else ""
+            disp_label = f"{cl['source_name']}{fast_badge} · {spd_tag}{ad_badge}"
+            lid = f"col_adult:{cl['source_id']}:{cl['source_key']}:{p_idx+1}"
             line_opts.append({
-                "id": f"col_adult:{item['source_key']}:{p_idx+1}",
-                "label": f"{item['source_name']} · {pl.get('from') or '线路'}（已去广告）" if uk == "m3u8" else f"{item['source_name']} · {pl.get('from') or '线路'}",
-                "display_label": f"{item['source_name']} · {pl.get('from') or '线路'}（已去广告）" if uk == "m3u8" else f"{item['source_name']} · {pl.get('from') or '线路'}",
-                "play_from": pl.get("from") or item["source_key"],
-                "provider_id": "local_collector_adult",
+                "id": lid,
+                "playback_source_id": lid,
+                "label": disp_label,
+                "display_label": disp_label,
+                "play_from": cl["play_from"],
+                "provider_id": f"local_collector_adult_{cl['source_id']}",
                 "resolve_mode": "direct",
                 "resolve_required": False,
                 "resolved": True,
@@ -3675,12 +3678,18 @@ def proxy_v1(subpath):
                 "url": play_u,
                 "url_kind": uk,
             })
+        best_ln = line_opts[0] if line_opts else {}
         resp = jsonify({
             "object": "playback.resolve",
             "token": f"tok_{tok_raw}",
             "title": item["vod_name"],
             "content_kind": "adult",
             "is_adult": True,
+            "playback_source_id": best_ln.get("playback_source_id", ""),
+            "provider_id": best_ln.get("provider_id", "local_collector_adult"),
+            "play_from": best_ln.get("play_from", ""),
+            "url": best_ln.get("url", ""),
+            "url_kind": best_ln.get("url_kind", "m3u8"),
             "current_episode": {
                 "id": f"ep_{vid}_{ep_idx}",
                 "display_name": f"第{ep_idx}集" if ep_idx > 1 else "正片",

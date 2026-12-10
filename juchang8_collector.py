@@ -10,6 +10,7 @@
 """
 
 import os
+import re
 import time
 import json
 import hashlib
@@ -245,6 +246,140 @@ def get_adult_vod(vid):
         return None
     _ADULT_VOD_CACHE[vid] = {"item": items[0], "expire_at": now + 7200}
     return items[0]
+
+
+_ADULT_CROSS_CACHE = {}
+_CODE_RE = re.compile(r"\b(FC2[- ]?PPV[- ]?\d{5,8}|[A-Za-z]{2,6}-\d{2,6})\b", re.I)
+
+
+def _extract_adult_match_key(title):
+    """提取影片匹配键：优先提取标准番号（如 DAL-001 / FC2-PPV-123456），否则返回清洗后的片名核心词"""
+    t = (title or "").strip()
+    m = _CODE_RE.search(t)
+    if m:
+        code = re.sub(r"\s+", "-", m.group(1).upper())
+        return code, True
+    cleaned = re.sub(r"[\[\]【】()（）《》<>·•\-_!！?？:：,，。.\s]+", "", t)
+    return cleaned[:16], False
+
+
+def _titles_match_adult(base_title, cand_title, code_key, is_code):
+    """判断两个成人源的影片是否为同一部"""
+    if not cand_title:
+        return False
+    if is_code:
+        cand_norm = re.sub(r"\s+", "-", cand_title.upper())
+        # 严格匹配番号边界，避免 ABP-12 误匹配 ABP-123
+        pat = re.escape(code_key) + r"(?!\d)"
+        return bool(re.search(pat, cand_norm))
+    a = re.sub(r"[\[\]【】()（）《》<>·•\-_!！?？:：,，。.\s]+", "", base_title or "").lower()
+    b = re.sub(r"[\[\]【】()（）《》<>·•\-_!！?？:：,，。.\s]+", "", cand_title or "").lower()
+    if not a or not b:
+        return False
+    if a == b or (len(a) >= 6 and (a in b or b in a)):
+        return True
+    set_a, set_b = set(a), set(b)
+    overlap = len(set_a & set_b) / max(1, min(len(set_a), len(set_b)))
+    return len(a) >= 6 and len(b) >= 6 and overlap >= 0.72
+
+
+def _probe_stream_ttfb(url, timeout=2.5):
+    """轻量并发测速：探测 m3u8/mp4 真实首包响应时间（毫秒），不可达返回 99999"""
+    t0 = time.time()
+    try:
+        r = requests.get(
+            url,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36"},
+            timeout=timeout,
+            stream=True,
+            verify=False,
+        )
+        code = r.status_code
+        r.close()
+        if 200 <= code < 400:
+            return max(1, int((time.time() - t0) * 1000))
+    except Exception:
+        pass
+    return 99999
+
+
+def find_adult_cross_source_lines(primary_item, ep_idx=1, timeout=4.5):
+    """跨成人源聚合同一部影片的全部可用线路，并实时并发测速按最快优先排序：
+    - 返回列表每项含 source_id/source_name/source_key/play_from/url/url_kind/speed_ms/is_primary
+    - 结果内存缓存 30 分钟，换源或重复打开 0ms 秒出
+    """
+    if not primary_item:
+        return []
+    vid_cache_key = f"{primary_item.get('source_id')}_{primary_item.get('vod_id')}_{ep_idx}"
+    now = int(time.time())
+    hit = _ADULT_CROSS_CACHE.get(vid_cache_key)
+    if hit and hit["expire_at"] > now:
+        return hit["lines"]
+
+    candidates = []
+    seen_urls = set()
+
+    def _collect_from_item(it, is_primary=False):
+        for pl in (it.get("play_lines") or []):
+            eps = pl.get("episodes") or []
+            if not eps:
+                continue
+            chosen = eps[min(max(0, ep_idx - 1), len(eps) - 1)]
+            u_str = (chosen.get("url") or "").strip()
+            if not u_str or not u_str.startswith("http") or u_str in seen_urls:
+                continue
+            seen_urls.add(u_str)
+            uk = "m3u8" if ".m3u8" in u_str.lower() else ("mp4" if ".mp4" in u_str.lower() else "player")
+            candidates.append({
+                "source_id": it.get("source_id"),
+                "source_name": it.get("source_name") or "成人源",
+                "source_key": it.get("source_key") or "adult",
+                "play_from": pl.get("play_from") or pl.get("from") or it.get("source_key") or "线路",
+                "url": u_str,
+                "url_kind": uk,
+                "is_primary": is_primary,
+                "speed_ms": 99999,
+            })
+
+    _collect_from_item(primary_item, is_primary=True)
+
+    # 并发去其他所有已启用的成人源中搜索同一部影片（按番号或片名精准匹配）
+    title = (primary_item.get("vod_name") or "").strip()
+    match_key, is_code = _extract_adult_match_key(title)
+    other_sources = [
+        s for s in list_sources(include_disabled=False, adult_only=True)
+        if int(s["id"]) != int(primary_item.get("source_id") or -1)
+    ]
+    if match_key and other_sources:
+        with ThreadPoolExecutor(max_workers=min(len(other_sources), 6)) as ex:
+            futs = {ex.submit(_fetch_maccms_page, s, match_key, 1, None, timeout): s for s in other_sources}
+            for fut in as_completed(futs):
+                try:
+                    rows = fut.result() or []
+                    for r_it in rows:
+                        if _titles_match_adult(title, r_it.get("vod_name") or "", match_key, is_code):
+                            _collect_from_item(r_it, is_primary=False)
+                            break  # 每个源取最匹配的一部即可，避免冗余
+                except Exception:
+                    pass
+
+    # 若有多个候选线路，并发实时测速（2.5s 超时），严格按最快响应排序
+    if len(candidates) > 1:
+        with ThreadPoolExecutor(max_workers=min(len(candidates), 8)) as pool:
+            fut_map = {pool.submit(_probe_stream_ttfb, c["url"], 2.5): c for c in candidates if c["url_kind"] in ("m3u8", "mp4")}
+            for fut, c in fut_map.items():
+                try:
+                    c["speed_ms"] = fut.result()
+                except Exception:
+                    c["speed_ms"] = 99999
+        candidates.sort(key=lambda c: (0 if c["url_kind"] == "m3u8" else (1 if c["url_kind"] == "mp4" else 2), c["speed_ms"], 0 if c["is_primary"] else 1))
+    elif len(candidates) == 1 and candidates[0]["url_kind"] in ("m3u8", "mp4"):
+        candidates[0]["speed_ms"] = _probe_stream_ttfb(candidates[0]["url"], 2.0)
+
+    if len(_ADULT_CROSS_CACHE) > 1000:
+        _ADULT_CROSS_CACHE.clear()
+    _ADULT_CROSS_CACHE[vid_cache_key] = {"lines": candidates, "expire_at": now + 1800}
+    return candidates
 
 
 _SRC_CAT_CACHE = {}
