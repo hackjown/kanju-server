@@ -247,57 +247,128 @@ def get_adult_vod(vid):
 
 
 _SRC_CAT_CACHE = {}
+_ADULT_DISK_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache", "adult_sources")
 
 
-def get_source_categories(source_id, timeout=8):
-    """获取指定 MacCMS 采集源的真实分类列表（缓存 1 小时）"""
+def _disk_cache_get(name, ttl=7200):
+    try:
+        fp = os.path.join(_ADULT_DISK_DIR, name)
+        if os.path.exists(fp) and (time.time() - os.path.getmtime(fp)) < ttl:
+            with open(fp, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:
+        pass
+    return None
+
+
+def _disk_cache_set(name, data):
+    try:
+        os.makedirs(_ADULT_DISK_DIR, exist_ok=True)
+        fp = os.path.join(_ADULT_DISK_DIR, name)
+        tmp = fp + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, fp)
+    except Exception:
+        pass
+
+
+def _maccms_get_json(url, timeout=18):
+    """带容错的 MacCMS JSON 请求：自动忽略证书异常、超时重试一次、https 失败自动尝试 http"""
+    hdrs = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"}
+    urls = [url]
+    if url.startswith("https://"):
+        urls.append("http://" + url[8:])
+    last_err = None
+    for u in urls:
+        for attempt in range(2):
+            try:
+                r = requests.get(u, headers=hdrs, timeout=timeout, verify=False)
+                if r.status_code == 200:
+                    return r.json(), None
+                last_err = f"HTTP {r.status_code}"
+            except Exception as e:
+                last_err = type(e).__name__
+            if attempt == 0:
+                time.sleep(0.4)
+    return None, last_err or "请求失败"
+
+
+def get_source_categories(source_id, timeout=12, force_refresh=False):
+    """获取指定 MacCMS 采集源的真实分类列表（磁盘持久化缓存 24 小时，解析一次即可秒开）"""
     now = int(time.time())
-    hit = _SRC_CAT_CACHE.get(source_id)
-    if hit and hit["expire_at"] > now:
-        return hit["cats"]
+    disk_key = f"cats_{int(source_id)}.json"
+    if not force_refresh:
+        hit = _SRC_CAT_CACHE.get(source_id)
+        if hit and hit["expire_at"] > now:
+            return hit["cats"]
+        disk_hit = _disk_cache_get(disk_key, ttl=86400)
+        if isinstance(disk_hit, list) and disk_hit:
+            _SRC_CAT_CACHE[source_id] = {"cats": disk_hit, "expire_at": now + 3600}
+            return disk_hit
     src = next((s for s in list_sources(include_disabled=True) if s["id"] == int(source_id)), None)
     if not src or not src.get("api_url"):
         return []
     api_url = src["api_url"].strip()
     sep = "&" if "?" in api_url else "?"
-    try:
-        r = requests.get(f"{api_url}{sep}ac=list&pg=1", headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0"}, timeout=timeout)
-        if r.status_code == 200:
-            d = r.json()
-            cats = [
-                {"type_id": str(c.get("type_id")), "type_name": (c.get("type_name") or "").strip()}
-                for c in (d.get("class") or [])
-                if c.get("type_id") is not None and (c.get("type_name") or "").strip()
-            ]
+    d, _ = _maccms_get_json(f"{api_url}{sep}ac=list&pg=1", timeout=timeout)
+    if isinstance(d, dict):
+        cats = [
+            {"type_id": str(c.get("type_id")), "type_name": (c.get("type_name") or "").strip()}
+            for c in (d.get("class") or [])
+            if c.get("type_id") is not None and (c.get("type_name") or "").strip()
+        ]
+        if cats:
             _SRC_CAT_CACHE[source_id] = {"cats": cats, "expire_at": now + 3600}
+            _disk_cache_set(disk_key, cats)
             return cats
-    except Exception:
-        pass
     return []
 
 
-def browse_single_source(source_id, q="", type_id="", page=1, timeout=10):
-    """独立解析指定成人采集源的分页列表、分类筛选、关键词搜索及可直接播放的代理线路"""
+def browse_single_source(source_id, q="", type_id="", page=1, timeout=18, force_refresh=False):
+    """独立解析指定成人采集源（带磁盘持久化缓存：解析一次后直接秒进，同时返回分类与影片列表）"""
     src = next((s for s in list_sources(include_disabled=True) if s["id"] == int(source_id)), None)
     if not src:
         return {"ok": False, "error": "未找到该采集源"}
     api_url = (src.get("api_url") or "").strip()
     if not api_url:
         return {"ok": False, "error": "采集源 API 地址为空"}
+
+    q_s = (q or "").strip()
+    tid_s = (type_id or "").strip()
+    pg_i = max(1, int(page or 1))
+
+    # 先取分类（命中磁盘缓存 0ms）；无搜索词且未指定分类时，默认选中第 1 个分类避免全表扫描超时
+    cats = get_source_categories(source_id, timeout=12, force_refresh=force_refresh)
+    if not q_s and not tid_s and cats:
+        tid_s = cats[0]["type_id"]
+
+    q_hash = hashlib.md5(q_s.encode("utf-8")).hexdigest()[:8] if q_s else "none"
+    disk_key = f"page_{int(source_id)}_{tid_s or 'all'}_{q_hash}_{pg_i}.json"
+    if not force_refresh:
+        cached = _disk_cache_get(disk_key, ttl=7200)
+        if isinstance(cached, dict) and cached.get("ok"):
+            cached["categories"] = cats
+            cached["active_type_id"] = tid_s
+            return cached
+
     sep = "&" if "?" in api_url else "?"
-    params = [f"ac=detail", f"pg={max(1, int(page or 1))}"]
-    if (q or "").strip():
-        params.append(f"wd={urllib.parse.quote(q.strip())}")
-    elif (type_id or "").strip():
-        params.append(f"t={urllib.parse.quote(type_id.strip())}")
+    params = ["ac=detail", f"pg={pg_i}"]
+    if q_s:
+        params.append(f"wd={urllib.parse.quote(q_s)}")
+    elif tid_s:
+        params.append(f"t={urllib.parse.quote(tid_s)}")
     url = f"{api_url}{sep}{'&'.join(params)}"
-    try:
-        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0"}, timeout=timeout)
-        if r.status_code != 200:
-            return {"ok": False, "error": f"源站返回 HTTP {r.status_code}"}
-        d = r.json()
-    except Exception as e:
-        return {"ok": False, "error": f"连接采集源失败（可能源站超时或不可达）: {type(e).__name__}"}
+
+    d, err = _maccms_get_json(url, timeout=timeout)
+    if not isinstance(d, dict):
+        # 若刷新失败但有旧磁盘缓存，回退旧缓存避免报错
+        stale = _disk_cache_get(disk_key, ttl=86400 * 30)
+        if isinstance(stale, dict) and stale.get("ok"):
+            stale["categories"] = cats
+            stale["active_type_id"] = tid_s
+            return stale
+        return {"ok": False, "error": f"连接「{src['name']}」失败（{err}），该源站可能当前不可达或被墙，请切换其他源站或在后台测速检查", "categories": cats, "active_type_id": tid_s}
 
     items = []
     for it in (d.get("list") or []):
@@ -342,14 +413,19 @@ def browse_single_source(source_id, q="", type_id="", page=1, timeout=10):
             "lines": lines,
         })
 
-    return {
+    result = {
         "ok": True,
         "source": {"id": src["id"], "name": src["name"], "is_4k": int(src.get("is_4k") or 0), "latency_ms": src.get("latency_ms", -1)},
-        "page": int(d.get("page") or page or 1),
+        "categories": cats,
+        "active_type_id": tid_s,
+        "page": int(d.get("page") or pg_i),
         "pagecount": int(d.get("pagecount") or 1),
         "total": int(d.get("total") or len(items)),
         "items": items,
     }
+    if items:
+        _disk_cache_set(disk_key, result)
+    return result
 
 
 def _db():

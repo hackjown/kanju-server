@@ -215,17 +215,19 @@ export function MidnightSourcesView({ active, sources }) {
   const [loading, setLoading] = o.useState(false);
   const [error, setError] = o.useState("");
   const [playingItem, setPlayingItem] = o.useState(null);
+  const [refreshTick, setRefreshTick] = o.useState(0);
 
+  // 记住上次成功进入的成人源：下次打开「片源」直接进入已解析好的页面
   o.useEffect(() => {
-    if (!selectedSource) return;
-    let alive = true;
-    setCategories([]);
-    fetch(`/api/midnight/sources/${selectedSource.id}/categories`, { credentials: "include" })
-      .then((r) => r.json())
-      .then((d) => { if (alive && d && d.ok) setCategories(d.categories || []); })
-      .catch(() => {});
-    return () => { alive = false; };
-  }, [selectedSource && selectedSource.id]);
+    if (!active || selectedSource || !sources || !sources.length) return;
+    try {
+      const savedId = window.localStorage.getItem("juchang8_last_adult_src");
+      if (savedId) {
+        const hit = sources.find((s) => String(s.id) === String(savedId));
+        if (hit) setSelectedSource(hit);
+      }
+    } catch {}
+  }, [active, sources]);
 
   o.useEffect(() => {
     if (!selectedSource) return;
@@ -235,14 +237,22 @@ export function MidnightSourcesView({ active, sources }) {
     const qs = new URLSearchParams({ page: String(page) });
     if (activeQuery) qs.set("q", activeQuery);
     else if (activeCat) qs.set("t", activeCat);
+    if (refreshTick > 0) qs.set("refresh", "1");
     fetch(`/api/midnight/sources/${selectedSource.id}/browse?${qs.toString()}`, { credentials: "include" })
       .then((r) => r.json())
       .then((d) => {
         if (!alive) return;
+        if (d && Array.isArray(d.categories) && d.categories.length) {
+          setCategories(d.categories);
+        }
         if (d && d.ok) {
           setItems(d.items || []);
           setPageCount(d.pagecount || 1);
           setTotal(d.total || 0);
+          if (!activeQuery && !activeCat && d.active_type_id) {
+            setActiveCat(d.active_type_id);
+          }
+          try { window.localStorage.setItem("juchang8_last_adult_src", String(selectedSource.id)); } catch {}
         } else {
           setItems([]);
           setError((d && d.error) || "解析失败，请稍后重试");
@@ -251,26 +261,28 @@ export function MidnightSourcesView({ active, sources }) {
       .catch(() => { if (alive) { setItems([]); setError("请求采集源超时或失败"); } })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [selectedSource && selectedSource.id, activeCat, activeQuery, page]);
+  }, [selectedSource && selectedSource.id, activeCat, activeQuery, page, refreshTick]);
 
   if (!active) return null;
 
   const enterSource = (src) => {
     setSelectedSource(src);
+    setCategories([]);
     setActiveCat("");
     setQueryInput("");
     setActiveQuery("");
     setPage(1);
     setItems([]);
     setError("");
+    setRefreshTick(0);
   };
 
   if (!selectedSource) {
     return n.jsxs("div", {
-      style: { width: "100%", maxWidth: "1100px", margin: "0 auto", padding: "20px 16px 48px" },
+      style: { width: "100%", maxWidth: "1100px", margin: "0 auto", padding: "72px 16px 48px" },
       children: [
         n.jsx("h2", { style: { fontSize: "20px", fontWeight: 800, color: "#fff", marginBottom: "6px" }, children: "🔞 午夜专属片源解析" }),
-        n.jsx("p", { style: { fontSize: "13px", color: "var(--movie-text-muted, #9ca3af)", marginBottom: "20px" }, children: "选择一个已配置的成人采集源进入专属分类浏览、搜索与在线播放" }),
+        n.jsx("p", { style: { fontSize: "13px", color: "var(--movie-text-muted, #9ca3af)", marginBottom: "20px" }, children: "选择一个已配置的成人采集源进入专属分类浏览、搜索与在线播放（解析一次后自动缓存，下次秒开）" }),
         !sources || sources.length === 0
           ? n.jsx("div", {
               style: { padding: "40px", textAlign: "center", borderRadius: "12px", border: "1px solid rgba(255,255,255,0.1)", color: "#9ca3af" },
@@ -309,14 +321,14 @@ export function MidnightSourcesView({ active, sources }) {
   }
 
   return n.jsxs("div", {
-    style: { width: "100%", maxWidth: "1280px", margin: "0 auto", padding: "14px 16px 48px" },
+    style: { width: "100%", maxWidth: "1280px", margin: "0 auto", padding: "68px 16px 48px" },
     children: [
       n.jsxs("div", {
         style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px", marginBottom: "14px" },
         children: [
           n.jsx("button", {
             type: "button",
-            onClick: () => setSelectedSource(null),
+            onClick: () => { try { window.localStorage.removeItem("juchang8_last_adult_src"); } catch {} setSelectedSource(null); },
             style: {
               padding: "7px 14px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.16)",
               background: "rgba(255,255,255,0.06)", color: "#fff", fontSize: "13px", fontWeight: 600, cursor: "pointer",
@@ -334,6 +346,15 @@ export function MidnightSourcesView({ active, sources }) {
             },
             children: src.name,
           }, src.id)),
+          n.jsx("button", {
+            type: "button",
+            onClick: () => setRefreshTick((x) => x + 1),
+            style: {
+              marginLeft: "auto", padding: "7px 12px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.16)",
+              background: "rgba(255,255,255,0.06)", color: "#9ee6c7", fontSize: "12px", fontWeight: 600, cursor: "pointer",
+            },
+            children: "🔄 重新解析",
+          }),
         ],
       }),
       n.jsxs("form", {
@@ -371,30 +392,17 @@ export function MidnightSourcesView({ active, sources }) {
       }),
       categories.length > 0 ? n.jsxs("div", {
         style: { display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "16px" },
-        children: [
-          n.jsx("button", {
-            type: "button",
-            onClick: () => { setActiveCat(""); setActiveQuery(""); setQueryInput(""); setPage(1); },
-            style: {
-              padding: "5px 12px", borderRadius: "999px", fontSize: "12px", fontWeight: 700, cursor: "pointer",
-              border: !activeCat && !activeQuery ? "1px solid #34d399" : "1px solid rgba(255,255,255,0.12)",
-              background: !activeCat && !activeQuery ? "rgba(16,185,129,0.25)" : "rgba(255,255,255,0.05)",
-              color: !activeCat && !activeQuery ? "#6ee7b7" : "#d1d5db",
-            },
-            children: "全部",
-          }),
-          categories.slice(0, 24).map((c) => n.jsx("button", {
-            type: "button",
-            onClick: () => { setActiveCat(c.type_id); setActiveQuery(""); setQueryInput(""); setPage(1); },
-            style: {
-              padding: "5px 12px", borderRadius: "999px", fontSize: "12px", fontWeight: 600, cursor: "pointer",
-              border: activeCat === c.type_id ? "1px solid #34d399" : "1px solid rgba(255,255,255,0.12)",
-              background: activeCat === c.type_id ? "rgba(16,185,129,0.25)" : "rgba(255,255,255,0.05)",
-              color: activeCat === c.type_id ? "#6ee7b7" : "#d1d5db",
-            },
-            children: c.type_name,
-          }, c.type_id)),
-        ],
+        children: categories.map((c) => n.jsx("button", {
+          type: "button",
+          onClick: () => { setActiveCat(c.type_id); setActiveQuery(""); setQueryInput(""); setPage(1); setRefreshTick(0); },
+          style: {
+            padding: "5px 12px", borderRadius: "8px", fontSize: "12px", fontWeight: activeCat === c.type_id ? 700 : 500, cursor: "pointer",
+            border: activeCat === c.type_id && !activeQuery ? "1px solid #34d399" : "1px solid rgba(255,255,255,0.12)",
+            background: activeCat === c.type_id && !activeQuery ? "#10b981" : "rgba(255,255,255,0.05)",
+            color: activeCat === c.type_id && !activeQuery ? "#031b12" : "#d1d5db",
+          },
+          children: c.type_name,
+        }, c.type_id)),
       }) : null,
       loading ? n.jsx("div", {
         style: { padding: "48px", textAlign: "center", color: "#6ee7b7", fontSize: "14px" },

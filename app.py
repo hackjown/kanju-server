@@ -2038,7 +2038,8 @@ def api_midnight_source_browse(sid):
     q = (request.args.get("q") or "").strip()
     tid = (request.args.get("t") or "").strip()
     pg = max(1, int(request.args.get("page") or 1))
-    res = KC.browse_single_source(sid, q=q, type_id=tid, page=pg, timeout=10)
+    refresh = request.args.get("refresh") == "1"
+    res = KC.browse_single_source(sid, q=q, type_id=tid, page=pg, timeout=18, force_refresh=refresh)
     return jsonify(res), (200 if res.get("ok") else 502)
 
 
