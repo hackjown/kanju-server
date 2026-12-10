@@ -106,6 +106,144 @@ DEFAULT_SOURCES = [
 
 # 本地解析缓存 (内存字典 + TTL)
 _RESOLVE_CACHE = {}  # {cache_key: {"data": {...}, "expire_at": int}}
+_ADULT_VOD_CACHE = {}  # {vid: {"item": ..., "expire_at": ...}}
+
+
+def _fetch_maccms_page(source, wd="", page=1, ids=None, timeout=5):
+    """通用 MacCMS v10 JSON 查询（支持关键词 wd / 分页 pg / 指定 ids）"""
+    api_url = (source.get("api_url") or "").strip()
+    if not api_url:
+        return []
+    sep = "&" if "?" in api_url else "?"
+    if ids is not None:
+        url = f"{api_url}{sep}ac=detail&ids={urllib.parse.quote(str(ids))}"
+    elif wd:
+        url = f"{api_url}{sep}ac=detail&wd={urllib.parse.quote(wd)}&pg={page}"
+    else:
+        url = f"{api_url}{sep}ac=detail&pg={page}"
+    try:
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0"}, timeout=timeout)
+        if r.status_code != 200:
+            return []
+        data = r.json()
+        raw_list = data.get("list") or []
+        out = []
+        for it in raw_list:
+            play_lines = parse_play_url(it.get("vod_play_from") or "", it.get("vod_play_url") or "")
+            if not play_lines:
+                continue
+            out.append({
+                "source_id": source["id"],
+                "source_name": source["name"],
+                "source_key": source["key"],
+                "is_4k": int(source.get("is_4k") or 0),
+                "vod_id": str(it.get("vod_id") or ""),
+                "vod_name": (it.get("vod_name") or "").strip(),
+                "vod_pic": (it.get("vod_pic") or "").strip(),
+                "vod_actor": (it.get("vod_actor") or "").strip(),
+                "vod_director": (it.get("vod_director") or "").strip(),
+                "vod_year": (it.get("vod_year") or "").strip(),
+                "vod_area": (it.get("vod_area") or "").strip(),
+                "vod_remarks": (it.get("vod_remarks") or "").strip(),
+                "vod_content": (it.get("vod_content") or it.get("vod_blurb") or "").strip(),
+                "type_name": (it.get("type_name") or "").strip(),
+                "play_lines": play_lines,
+            })
+        return out
+    except Exception:
+        return []
+
+
+def browse_adult_sources(q="", page=1, limit=20, timeout=5):
+    """在所有已启用的午夜剧场成人源 (is_adult=1) 中搜索或浏览影片，返回兼容 /v1/browse/catalog 的 cards 列表"""
+    sources = list_sources(include_disabled=False, adult_only=True)
+    if not sources:
+        return []
+    q = (q or "").strip()
+    now = int(time.time())
+    all_items = []
+    with ThreadPoolExecutor(max_workers=min(len(sources), 6)) as ex:
+        futs = [ex.submit(_fetch_maccms_page, s, q, page, None, timeout) for s in sources]
+        for fut in as_completed(futs):
+            try:
+                res = fut.result()
+                if res:
+                    all_items.extend(res)
+            except Exception:
+                pass
+
+    cards = []
+    seen = set()
+    for it in all_items:
+        vid = f"col_adult_{it['source_id']}_{it['vod_id']}"
+        if not it["vod_name"] or vid in seen:
+            continue
+        seen.add(vid)
+        if len(_ADULT_VOD_CACHE) > 2000:
+            _ADULT_VOD_CACHE.clear()
+        _ADULT_VOD_CACHE[vid] = {"item": it, "expire_at": now + 7200}
+
+        yr = None
+        if it["vod_year"] and it["vod_year"].isdigit():
+            yr = int(it["vod_year"])
+        ep_cnt = max(1, max((len(pl.get("episodes") or []) for pl in it["play_lines"]), default=1))
+        genres = ["18+"]
+        if it["type_name"]:
+            genres.append(it["type_name"])
+        genres.append(it["source_name"])
+        cards.append({
+            "id": vid,
+            "variant_id": vid,
+            "work_id": f"aw_{vid}",
+            "seasons": [],
+            "title": it["vod_name"],
+            "normalized_title": it["vod_name"],
+            "aliases": [],
+            "content_kind": "adult",
+            "is_adult": True,
+            "year": yr or 2025,
+            "area": it["vod_area"] or "午夜专线",
+            "genres": genres,
+            "actors": [a.strip() for a in it["vod_actor"].split(",") if a.strip()][:5],
+            "directors": [d.strip() for d in it["vod_director"].split(",") if d.strip()][:2],
+            "poster_url": it["vod_pic"] or "/favicon.ico",
+            "remarks": it["vod_remarks"] or f"更新至{ep_cnt}集",
+            "overview": it["vod_content"][:300],
+            "detail_url": f"/v1/catalog/{vid}",
+            "has_playback": True,
+            "episode_count": ep_cnt,
+            "available_episode_count": ep_cnt,
+            "playback_groups": [
+                {"id": "m3u8", "label": it["source_name"], "type": "m3u8", "episode_count": ep_cnt, "episodes": []}
+            ],
+        })
+        if len(cards) >= limit:
+            break
+    return cards
+
+
+def get_adult_vod(vid):
+    """根据 col_adult_<src_id>_<vod_id> 获取成人采集源影片详情与播放线路"""
+    now = int(time.time())
+    hit = _ADULT_VOD_CACHE.get(vid)
+    if hit and hit["expire_at"] > now:
+        return hit["item"]
+    parts = str(vid or "").split("_")
+    if len(parts) < 4 or parts[0] != "col" or parts[1] != "adult":
+        return None
+    try:
+        src_id = int(parts[2])
+        vod_id = "_".join(parts[3:])
+    except Exception:
+        return None
+    src = next((s for s in list_sources(include_disabled=True) if s["id"] == src_id), None)
+    if not src:
+        return None
+    items = _fetch_maccms_page(src, ids=vod_id, timeout=6)
+    if not items:
+        return None
+    _ADULT_VOD_CACHE[vid] = {"item": items[0], "expire_at": now + 7200}
+    return items[0]
 
 
 def _db():

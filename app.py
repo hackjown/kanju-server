@@ -3373,6 +3373,136 @@ def proxy_v1(subpath):
         resp.headers["Access-Control-Allow-Origin"] = "*"
         return resp
 
+    # 午夜剧场本地成人采集源详情 / 选集 / 播放直通（col_adult_<src_id>_<vod_id>）
+    if subpath.startswith("catalog/col_adult_") and request.method == "GET":
+        rest = subpath[len("catalog/"):]
+        is_eps = rest.endswith("/episodes")
+        vid = rest[:-len("/episodes")] if is_eps else (rest[:-len("/detail")] if rest.endswith("/detail") else rest)
+        item = KC.get_adult_vod(vid)
+        if not item:
+            return jsonify({"ok": False, "error": "影片不存在或已下线"}), 404
+        first_eps = (item["play_lines"][0].get("episodes") or []) if item.get("play_lines") else []
+        ep_objs = []
+        for idx, ep in enumerate(first_eps or [{"name": "正片", "url": ""}], start=1):
+            ep_objs.append({
+                "id": f"ep_{vid}_{idx}",
+                "episode_track": "main",
+                "key": f"ep_{idx}",
+                "title": ep.get("name") or f"第{idx}集",
+                "display_name": ep.get("name") or f"第{idx}集",
+                "number": idx,
+                "episode_number": idx,
+                "sequence_index": idx,
+                "token": f"tok_{vid}_{idx}",
+                "playback_count": len(item.get("play_lines") or []),
+                "urls": {},
+            })
+        yr = int(item["vod_year"]) if (item.get("vod_year") or "").isdigit() else 2025
+        if is_eps:
+            data = {
+                "object": "catalog.episodes",
+                "variant_id": vid,
+                "title": item["vod_name"],
+                "content_kind": "adult",
+                "is_adult": True,
+                "episode_count": len(ep_objs),
+                "available_episode_count": len(ep_objs),
+                "episode_pagination": {"offset": 0, "limit": 48, "returned_count": len(ep_objs), "total_count": len(ep_objs), "has_more": False},
+                "episodes": ep_objs,
+            }
+        else:
+            data = {
+                "object": "catalog.detail",
+                "id": vid,
+                "variant_id": vid,
+                "title": item["vod_name"],
+                "content_kind": "adult",
+                "is_adult": True,
+                "year": yr,
+                "area": item.get("vod_area") or "午夜专线",
+                "genres": ["18+", item.get("type_name") or "午夜剧场", item.get("source_name") or "成人源"],
+                "actors": [a.strip() for a in (item.get("vod_actor") or "").split(",") if a.strip()],
+                "directors": [d.strip() for d in (item.get("vod_director") or "").split(",") if d.strip()],
+                "poster_url": item.get("vod_pic") or "/favicon.ico",
+                "remarks": item.get("vod_remarks") or f"更新至{len(ep_objs)}集",
+                "overview": item.get("vod_content") or "",
+                "has_playback": True,
+                "episode_count": len(ep_objs),
+                "available_episode_count": len(ep_objs),
+                "episodes": ep_objs,
+            }
+        resp = jsonify(data)
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        return resp
+
+    if subpath.startswith("playback/resolve/tok_col_adult_") and request.method == "GET":
+        tok_raw = subpath[len("playback/resolve/tok_"):]
+        parts = tok_raw.rsplit("_", 1)
+        vid = parts[0]
+        ep_idx = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
+        u_mid = _me()
+        if not u_mid:
+            resp = jsonify({"ok": False, "error": {"code": "login_required", "message": "请先登录后观看午夜剧场（每部消耗 50 词元）"}})
+            resp.status_code = 401
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            return resp
+        _, err_mid = KM.charge_midnight_movie(u_mid["id"], vid)
+        if err_mid:
+            resp = jsonify({"ok": False, "error": {"code": "insufficient_tokens", "message": err_mid}})
+            resp.status_code = 402
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            return resp
+        item = KC.get_adult_vod(vid)
+        if not item:
+            return jsonify({"ok": False, "error": "片源不存在或已失效"}), 404
+        line_opts = []
+        for p_idx, pl in enumerate(item.get("play_lines") or []):
+            eps = pl.get("episodes") or []
+            if not eps:
+                continue
+            chosen_ep = eps[min(max(0, ep_idx - 1), len(eps) - 1)]
+            u_str = (chosen_ep.get("url") or "").strip()
+            if not u_str:
+                continue
+            uk = "m3u8" if ".m3u8" in u_str.lower() else ("mp4" if ".mp4" in u_str.lower() else "player")
+            line_opts.append({
+                "id": f"col_adult:{item['source_key']}:{p_idx+1}",
+                "label": f"{item['source_name']} · {pl.get('from') or '线路'}",
+                "display_label": f"{item['source_name']} · {pl.get('from') or '线路'}",
+                "play_from": pl.get("from") or item["source_key"],
+                "provider_id": "local_collector_adult",
+                "resolve_mode": "direct",
+                "resolve_required": False,
+                "resolved": True,
+                "selected": len(line_opts) == 0,
+                "default_priority": len(line_opts) == 0,
+                "preference_weight": 3000 - p_idx * 10,
+                "minimum_user_level": 0,
+                "price_multiplier_bps": 0,
+                "url": u_str,
+                "url_kind": uk,
+            })
+        resp = jsonify({
+            "object": "playback.resolve",
+            "token": f"tok_{tok_raw}",
+            "title": item["vod_name"],
+            "content_kind": "adult",
+            "is_adult": True,
+            "current_episode": {
+                "id": f"ep_{vid}_{ep_idx}",
+                "display_name": f"第{ep_idx}集" if ep_idx > 1 else "正片",
+                "episode_key": f"ep_{ep_idx}",
+                "episode_number": ep_idx,
+                "sequence_index": ep_idx,
+                "token": f"tok_{tok_raw}",
+                "urls": {},
+            },
+            "line_options": line_opts,
+            "view": "compact",
+        })
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        return resp
+
     # 午夜剧场核心权限与词元消费规则（普通用户每部消耗 50 词元，同影片不重复扣费，管理员免费）
     if subpath == "midnight-theater/access":
         u = _me()
@@ -3513,6 +3643,25 @@ def proxy_v1(subpath):
     st, r = up_req(request.method, full_path, body=body, extra_headers=extra_h, timeout=25)
     if isinstance(r, dict):
         clean_experience_ads(r)
+
+        # 午夜剧场「伦理」浏览/搜索：将后台配置的成人采集源 (is_adult=1) 结果置顶融合到 cards 列表中
+        if subpath == "browse/catalog" and request.method == "GET" and (
+            request.args.get("kind") == "adult" or request.args.get("surface") == "midnight"
+        ):
+            try:
+                q_kw = (request.args.get("q") or "").strip()
+                pg = max(1, int(request.args.get("page") or 1))
+                lim = max(1, min(40, int(request.args.get("limit") or 20)))
+                adult_cards = KC.browse_adult_sources(q=q_kw, page=pg, limit=lim, timeout=5)
+                if adult_cards:
+                    up_cards = r.get("cards") if isinstance(r.get("cards"), list) else []
+                    seen_titles = {c.get("title") for c in adult_cards if isinstance(c, dict)}
+                    merged = adult_cards + [c for c in up_cards if isinstance(c, dict) and c.get("title") not in seen_titles]
+                    r["cards"] = merged
+                    if st != 200:
+                        st = 200
+            except Exception as e:
+                print(f"[CollectorAdult] browse_adult_sources err: {e}")
 
         # 0. 首页信息流容灾与种子保障（杜绝上游 502/超时导致首页出现“首页内容暂时无法加载”）
         if subpath.startswith("feed/home"):
