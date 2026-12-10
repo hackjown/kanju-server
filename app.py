@@ -67,6 +67,13 @@ def handle_500(e):
 
 _sess = requests.Session()
 _sess.headers.update({"User-Agent": UA})
+try:
+    from requests.adapters import HTTPAdapter as _HTTPAdapter
+    _pool_adapter = _HTTPAdapter(pool_connections=64, pool_maxsize=64)
+    _sess.mount("https://", _pool_adapter)
+    _sess.mount("http://", _pool_adapter)
+except Exception:
+    pass
 BOOT = {"base": None, "feed": None, "ts": 0}
 _lock = threading.Lock()
 
@@ -1402,6 +1409,11 @@ def proxy_m3u8_directly(u, ref):
     txt = bytes(buf).decode("utf-8", "ignore")
     base_url = r.url
     txt = _strip_m3u8_ads(txt, base_url)
+    # 若上游 CDN 本身已支持全站跨域 (ACAO: *) 且为 HTTPS 非网盘鉴权源：
+    # 仅保留子 m3u8（确保二级清单同样去广告）与 16B 的 AES Key 走 /proxy，
+    # 所有重流量 .ts 媒体分片全部直连上游 CDN，彻底消除服务器双向转发瓶颈导致的卡顿！
+    acao = (r.headers.get("Access-Control-Allow-Origin") or "").strip()
+    direct_ts_ok = (acao == "*") and (not qu_pan) and base_url.startswith("https://")
     out = []
     for line in txt.splitlines():
         s = line.strip()
@@ -1415,7 +1427,12 @@ def proxy_m3u8_directly(u, ref):
                 return '%s"%s"' % (m.group(1), wrap(up.urljoin(base_url, v), ref))
             out.append(re.sub(r'(URI=)"([^"]+)"', _rw, s))
         else:
-            out.append(wrap(up.urljoin(base_url, s), ref))
+            abs_u = up.urljoin(base_url, s)
+            is_sub_m3u8 = ".m3u8" in up.urlparse(abs_u).path.lower()
+            if direct_ts_ok and not is_sub_m3u8 and abs_u.startswith("https://"):
+                out.append(abs_u)
+            else:
+                out.append(wrap(abs_u, ref))
     return Response("\n".join(out), content_type="application/vnd.apple.mpegurl",
                     headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"})
 
