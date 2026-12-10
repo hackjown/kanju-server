@@ -277,6 +277,22 @@ def new_session(uid, days=30):
         c.close()
 
 
+def user_by_id(uid):
+    if not uid:
+        return None
+    c = _conn()
+    try:
+        r = c.execute("SELECT * FROM users WHERE id=?", (int(uid),)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        d.pop("pwd_hash", None)
+        d.pop("pwd_salt", None)
+        return d
+    finally:
+        c.close()
+
+
 def user_by_session(sid):
     if not sid:
         return None

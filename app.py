@@ -1860,7 +1860,15 @@ def _sid():
 
 
 def _me():
-    return KM.user_by_session(_sid())
+    u = KM.user_by_session(_sid())
+    if u:
+        return u
+    # 仅允许本机回环（tvcast 内部请求）通过 X-TV-Uid 透传已配对电视所属的本地账号，确保 TV 端与网页端共享同一 4K 权限体系
+    if request.remote_addr in ("127.0.0.1", "::1"):
+        tv_uid = (request.headers.get("X-TV-Uid") or "").strip()
+        if tv_uid.isdigit():
+            return KM.user_by_id(int(tv_uid))
+    return None
 
 
 def _need_login():

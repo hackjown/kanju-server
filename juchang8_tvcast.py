@@ -351,9 +351,9 @@ class Api:
         t.join(timeout)
         return box.get("r", (False, None))
 
-    def post(self, path, body):
+    def post(self, path, body, headers=None):
         with self.app.test_client() as c:
-            r = c.post(path, json=body, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+            r = c.post(path, json=body, headers=headers or {}, environ_base={"REMOTE_ADDR": "127.0.0.1"})
             return r.status_code, r.get_json(silent=True)
 
     def feed(self):
@@ -481,12 +481,13 @@ def _kind(k, url=""):
     return k or "m3u8"
 
 
-def _resolve_line(lo):
+def _resolve_line(lo, uid=None):
     """resolve:// 票据换成真实播放地址"""
     url = lo.get("url") or ""
     if not url.startswith("resolve://") and lo.get("url_kind") != "resolve_ticket":
         return url, _kind(lo.get("url_kind"), url)
-    st, d = API.post("/v1/playback/resolve-line?view=compact", {"ticket": url})
+    hdrs = {"X-TV-Uid": str(uid)} if uid else None
+    st, d = API.post("/v1/playback/resolve-line?view=compact", {"ticket": url}, headers=hdrs)
     line = (d or {}).get("line") if isinstance(d, dict) else None
     if st in (200, 201) and line and line.get("url") and not str(line["url"]).startswith("resolve://"):
         return line["url"], _kind(line.get("url_kind"), line["url"])
@@ -705,8 +706,11 @@ def build_entry(conn, req, with_episodes=True):
     if not ep_token:
         raise ReqError("http_404", "影片播放信息不存在或已下线，请选择其他影片。")
     _remember_tokens(vid, cat.get("title") or "", all_eps)
-    st, res = API.get(f"/v1/playback/resolve/{urllib.parse.quote(ep_token, safe='')}",
-                      headers={"Referer": f"http://127.0.0.1/player/{urllib.parse.quote(vid, safe='')}"})
+    tv_uid = _local_uid(conn)
+    req_hdrs = {"Referer": f"http://127.0.0.1/player/{urllib.parse.quote(vid, safe='')}"}
+    if tv_uid:
+        req_hdrs["X-TV-Uid"] = str(tv_uid)
+    st, res = API.get(f"/v1/playback/resolve/{urllib.parse.quote(ep_token, safe='')}", headers=req_hdrs)
     if st != 200 or not isinstance(res, dict):
         raise ReqError("http_%s" % st, "获取播放线路失败，请稍后重试。")
     cur = res.get("current_episode") or {}
@@ -733,7 +737,7 @@ def build_entry(conn, req, with_episodes=True):
             if tried_other >= 4:
                 break
             tried_other += 1
-            url, kind = _resolve_line(lo)
+            url, kind = _resolve_line(lo, uid=tv_uid)
         if url:
             chosen = lo
             break
