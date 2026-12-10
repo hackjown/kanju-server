@@ -1,7 +1,7 @@
 {
-  "name": "看剧AI",
-  "short_name": "看剧AI",
-  "description": "看剧AI 影视搜索与播放助手",
+  "name": "剧场吧AI",
+  "short_name": "剧场吧AI",
+  "description": "剧场吧AI · 4K 影视搜索与播放",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
