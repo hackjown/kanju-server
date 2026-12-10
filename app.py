@@ -10,7 +10,7 @@ import requests
 from flask import Flask, jsonify, request, send_from_directory, Response, make_response
 
 KEY = "557d0e4ae929f438da6bd84412374e6086b8af09b3fed54bf22601d5bf8c54a0"
-BASES = ["https://kanju26.com", "https://kanju1.ai", "https://kanju13.com"]
+BASES = ["https://kanju36.com", "https://kanju26.com", "https://kanju1.ai", "https://kanju13.com"]
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
@@ -2853,24 +2853,26 @@ def proxy_v1(subpath):
             resp.headers["Access-Control-Allow-Origin"] = "*"
             return resp
 
-        # 0.2 首页初始流：全量11大栏目（电影、电视剧、美剧、日韩、动漫等）毫秒级秒出
+        # 0.2 首页初始流：优先读动态缓存 cache/home.json（10 分钟自动与上游 kanju 同步），仅在无缓存且上游不可达时才回退静态 seeds/home.json
         cache_file = os.path.join(CACHE_DIR, "home.json")
         seed_file = os.path.join(HERE, "seeds", "home.json")
         cached_data = None
-        for fp in [seed_file, cache_file]:
-            if os.path.exists(fp):
-                try:
-                    with open(fp, "r", encoding="utf-8") as f:
-                        d = json.load(f)
-                        if isinstance(d, dict) and d.get("sections") and len(d["sections"]) >= 8:
-                            cached_data = d
-                            if len(d["sections"]) >= 11:
-                                break
-                except Exception:
-                    pass
+        cache_stale = True
+        if os.path.exists(cache_file):
+            try:
+                mtime = os.path.getmtime(cache_file)
+                with open(cache_file, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                if isinstance(d, dict) and d.get("sections") and len(d["sections"]) >= 8:
+                    cached_data = d
+                    cache_stale = (time.time() - mtime) >= HOME_FEED_TTL
+            except Exception:
+                pass
 
-        # 优先毫秒级直出全量栏目（杜绝前端8秒白屏、仅有3个栏目与分页中断报错）
+        # 若动态缓存存在：秒出结果；超过 10 分钟则在后台异步拉取上游最新片单（不阻塞前端白屏）
         if cached_data:
+            if cache_stale:
+                _trigger_home_feed_refresh()
             clean_experience_ads(cached_data)
             cached_data["next_cursor"] = None
             if "meta" in cached_data and isinstance(cached_data["meta"], dict):
@@ -2880,19 +2882,30 @@ def proxy_v1(subpath):
             resp.headers["Access-Control-Allow-Origin"] = "*"
             return resp
 
-        # 若本地未初始化，快速探测上游（请求全量 15 个栏目）
-        st, r = up_req("GET", "/v1/feed/home?scope=public&mode=preview&sections=15&cards=12", timeout=5)
-        if st == 200 and isinstance(r, dict) and r.get("sections") and len(r["sections"]) >= 8:
-            clean_experience_ads(r)
-            try:
-                with open(cache_file, "w", encoding="utf-8") as f:
-                    json.dump(r, f, ensure_ascii=False)
-            except Exception:
-                pass
-            resp = jsonify(r)
+        # 首次启动无动态缓存：同步拉取上游最新全量栏目并落盘
+        fresh = _refresh_home_feed_sync(timeout=6)
+        if fresh:
+            resp = jsonify(fresh)
             resp.status_code = 200
             resp.headers["Access-Control-Allow-Origin"] = "*"
             return resp
+
+        # 兜底：仅当上游暂时不可达时回退静态 seed
+        if os.path.exists(seed_file):
+            try:
+                with open(seed_file, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                if isinstance(d, dict) and d.get("sections"):
+                    clean_experience_ads(d)
+                    d["next_cursor"] = None
+                    if "meta" in d and isinstance(d["meta"], dict):
+                        d["meta"]["next_cursor"] = None
+                    resp = jsonify(d)
+                    resp.status_code = 200
+                    resp.headers["Access-Control-Allow-Origin"] = "*"
+                    return resp
+            except Exception:
+                pass
 
     # 0.1 基础运行时配置：秒级回退
     if subpath == "runtime/bootstrap" and request.method == "GET":
@@ -4744,7 +4757,63 @@ def api_admin_quark_hub_search():
     return jsonify({"ok": True, "query": q, "results": res})
 
 
+HOME_FEED_TTL = 600  # 首页片单与上游 kanju 同步间隔（10 分钟）
+_HOME_FEED_LOCK = threading.Lock()
+_HOME_FEED_REFRESHING = False
+
+
+def _refresh_home_feed_sync(timeout=8):
+    """从上游拉取最新首页全量栏目，清洗广告并原子写入 cache/home.json"""
+    cache_file = os.path.join(CACHE_DIR, "home.json")
+    try:
+        st, r = up_req("GET", "/v1/feed/home?scope=public&mode=preview&sections=15&cards=12", timeout=timeout)
+        if st == 200 and isinstance(r, dict) and r.get("sections") and len(r["sections"]) >= 8:
+            clean_experience_ads(r)
+            r["next_cursor"] = None
+            if "meta" in r and isinstance(r["meta"], dict):
+                r["meta"]["next_cursor"] = None
+            tmp = cache_file + ".tmp"
+            os.makedirs(CACHE_DIR, exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(r, f, ensure_ascii=False)
+            os.replace(tmp, cache_file)
+            print(f"[HomeSync] 已同步上游最新首页片单（{len(r['sections'])} 个栏目）", flush=True)
+            return r
+    except Exception as e:
+        print(f"[HomeSync] 同步上游首页失败: {e}", flush=True)
+    return None
+
+
+def _trigger_home_feed_refresh():
+    global _HOME_FEED_REFRESHING
+    with _HOME_FEED_LOCK:
+        if _HOME_FEED_REFRESHING:
+            return
+        _HOME_FEED_REFRESHING = True
+
+    def _job():
+        global _HOME_FEED_REFRESHING
+        try:
+            _refresh_home_feed_sync(timeout=10)
+        finally:
+            with _HOME_FEED_LOCK:
+                _HOME_FEED_REFRESHING = False
+
+    threading.Thread(target=_job, name="home-feed-sync", daemon=True).start()
+
+
+def _start_home_feed_sync_daemon():
+    def _loop():
+        time.sleep(3)
+        while True:
+            _refresh_home_feed_sync(timeout=10)
+            time.sleep(HOME_FEED_TTL)
+
+    threading.Thread(target=_loop, name="home-feed-daemon", daemon=True).start()
+
+
 KPAN.start_auto_purge_daemon()
+_start_home_feed_sync_daemon()
 
 
 if __name__ == "__main__":
