@@ -1005,8 +1005,9 @@ def search_pan_online(keyword, pan_type=None):
     ext_results = []
     seen = set()
     now = int(time.time())
+    # 仅在显式指定 pan_type="uc" 时才搜索 UC；默认前端播控搜盘只搜夸克与 115
     if not pan_type or pan_type in ("quark", "uc"):
-        got = search_pansou(keyword, [pan_type] if pan_type else ["quark", "uc"])
+        got = search_pansou(keyword, [pan_type] if pan_type else ["quark"])
         if got:
             return got
     
@@ -1047,7 +1048,7 @@ def search_pan_online(keyword, pan_type=None):
                                 "quality_tag": "4K原盘"
                             })
                 # UC
-                if not pan_type or pan_type == "uc":
+                if pan_type == "uc":
                     for pwd in re.findall(r'https?://drive\.uc\.cn/s/([a-zA-Z0-9]+)', content):
                         if pwd not in seen:
                             seen.add(pwd)
@@ -1366,7 +1367,7 @@ def search_pan_shares(keyword, pan_type=None):
         except Exception as e:
             print(f"[KanjuPan] QuarkHub 补充检索异常: {e}")
         if not fresh:
-            fresh = search_pansou(keyword, [pan_type] if pan_type else ["quark", "uc"]) or []
+            fresh = search_pansou(keyword, [pan_type] if pan_type else ["quark"]) or []
         if pan_type in ("quark", "uc"):
             fresh = [r for r in fresh if (r.get("pan_type") or "").lower() == pan_type]
         if fresh:

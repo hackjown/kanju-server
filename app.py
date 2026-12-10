@@ -941,12 +941,18 @@ def _resolve_pan_ticket_line(ticket):
     ep_num = meta.get("ep")
     strict_ep = bool(meta.get("strict"))
 
-    # 构建待尝试的候选列表（pwd_id == "auto" 时复用正在进行的后台搜索，并自动依次尝试前 3 个已绑定网盘分享）
+    if pan_type == "uc":
+        return 502, {"ok": False, "error": {"code": "pan_disabled", "message": "UC网盘播放已停用，仅保留115与夸克4K"}}
+
+    # 构建待尝试的候选列表（pwd_id == "auto" 时复用正在进行的后台搜索，并自动依次尝试前 3 个已绑定网盘分享，仅保留 115 与夸克）
     candidates = []
     if pwd_id == "auto" and title:
         try:
-            shares = _pan_search_budget(title, 8.0) or KPAN.search_pan_shares(title) or []
-            playable = {pt for pt in ("115", "quark", "uc") if KPAN.has_playable_pan_account(pt)}
+            shares = [
+                s for s in (_pan_search_budget(title, 8.0) or KPAN.search_pan_shares(title) or [])
+                if (s.get("pan_type") or "").lower() != "uc"
+            ]
+            playable = {pt for pt in ("115", "quark") if KPAN.has_playable_pan_account(pt)}
             shares.sort(key=lambda x: (0 if (x.get("pan_type") or "").lower() in playable else 1))
             for s in shares[:3]:
                 pt = (s.get("pan_type") or pan_type or "quark").lower()
@@ -3643,7 +3649,7 @@ def proxy_v1(subpath):
             pan_lines = []
             collector_4k_lines = []
             collector_normal_lines = []
-            playable_pans = {pt for pt in ("115", "quark", "uc") if KPAN.has_playable_pan_account(pt)}
+            playable_pans = {pt for pt in ("115", "quark") if KPAN.has_playable_pan_account(pt)}
             is_movie = (isinstance(_cd, dict) and _cd.get("content_kind") == "movie") or (r.get("content_kind") == "movie")
             m_year = (_cd.get("year") if isinstance(_cd, dict) else None) or r.get("year")
             hist_cid = cid_from_ref or ep_info.get("cid") or ""
@@ -3656,12 +3662,13 @@ def proxy_v1(subpath):
             pan_shares = []
 
             if m_title:
-                # 1. 获取网盘资源 (115、夸克、UC)：严格只保留真 4K 资源，非 4K 资源直接剔除，按顺序走后续线路
+                # 1. 获取网盘资源 (仅保留 115、夸克；前端播放停用 UC)：严格只保留真 4K 资源，非 4K 资源直接剔除
                 try:
                     import juchang8_qu as QU
                     pan_shares = [
                         s for s in (_pan_search_budget(m_title, 5.0) or [])
-                        if not QU.is_non_4k_text(f"{s.get('quality_tag') or ''} {s.get('title') or ''}")
+                        if (s.get("pan_type") or "quark").lower() in ("115", "quark")
+                        and not QU.is_non_4k_text(f"{s.get('quality_tag') or ''} {s.get('title') or ''}")
                     ]
                     # 若历史记录里保存了上次播放的网盘分享（如夸克/115），确保该分享一定在候选首位（即使本次搜盘超时或顺序变化）
                     if last_hist and last_hist.get("pan_pwd_id") and (last_hist.get("play_from") or "").startswith("pan_"):
@@ -3767,7 +3774,7 @@ def proxy_v1(subpath):
                                 })
                     else:
                         # 兜底注入引导入口，确保换源抽屉始终展示【☁️ 网盘专线】
-                        guide_ptype = "115" if "115" in playable_pans else ("quark" if "quark" in playable_pans else ("uc" if "uc" in playable_pans else "quark"))
+                        guide_ptype = "115" if "115" in playable_pans else "quark"
                         guide_ticket = _encode_pan_ticket({
                             "pwd_id": "auto",
                             "pan_type": guide_ptype,
@@ -4003,7 +4010,10 @@ def api_pan_stream_play(pwd_id):
     # 自动搜盘
     if pwd_id == "auto" and title:
         try:
-            auto_shares = KPAN.search_pan_shares(title)
+            auto_shares = [
+                s for s in (KPAN.search_pan_shares(title) or [])
+                if (s.get("pan_type") or "").lower() in ("115", "quark")
+            ]
             if auto_shares:
                 pwd_id = auto_shares[0].get("pwd_id") or auto_shares[0].get("share_url")
                 pan_type = auto_shares[0].get("pan_type") or pan_type
