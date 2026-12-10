@@ -7,7 +7,7 @@
 import os, json, time, hmac, hashlib, secrets, threading, re, urllib.parse, functools, subprocess, struct, shutil
 
 import requests
-from flask import Flask, jsonify, request, send_from_directory, Response, make_response
+from flask import Flask, jsonify, request, send_from_directory, Response, make_response, stream_with_context
 
 KEY = "557d0e4ae929f438da6bd84412374e6086b8af09b3fed54bf22601d5bf8c54a0"
 BASES = ["https://kanju36.com", "https://kanju26.com", "https://kanju1.ai", "https://kanju13.com"]
@@ -2067,6 +2067,45 @@ def api_sms_send():
     return jsonify(out)
 
 
+@app.route("/api/4k/status", methods=["GET"])
+def api_4k_status():
+    u = _me()
+    plans = [
+        {"id": k, "cost": v["cost"], "seconds": v["seconds"], "label": v["label"]}
+        for k, v in KM.REDEEM_4K_PLANS.items()
+    ]
+    if not u:
+        return jsonify({"ok": True, "logged_in": False, "can_4k": False, "is_admin": False,
+                        "is_permanent": False, "vip_4k_until": 0, "tokens": 0, "plans": plans})
+    KP.quota_view(u["id"])
+    u = KM.user_by_id(u["id"]) or u
+    is_admin = u.get("role") == "admin"
+    is_perm = is_admin or int(u.get("can_4k") or 0) == 1
+    return jsonify({
+        "ok": True,
+        "logged_in": True,
+        "can_4k": KM.user_can_4k(u),
+        "is_admin": is_admin,
+        "is_permanent": is_perm,
+        "vip_4k_until": int(u.get("vip_4k_until") or 0),
+        "tokens": int(u.get("tokens") or 0),
+        "plans": plans,
+    })
+
+
+@app.route("/api/4k/redeem", methods=["POST"])
+def api_4k_redeem():
+    u = _me()
+    if not u:
+        return _need_login()
+    d = request.get_json(silent=True) or request.form
+    plan = (d.get("plan") or "24h").strip().lower()
+    res, err = KM.redeem_4k_pass(u["id"], plan)
+    if err:
+        return jsonify({"ok": False, "error": err}), 400
+    return jsonify({"ok": True, **res})
+
+
 @app.route("/api/quota")
 def api_quota():
     u = _me()
@@ -2803,6 +2842,51 @@ def proxy_v1(subpath):
         resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS, PATCH"
         req_headers = request.headers.get("Access-Control-Request-Headers")
         resp.headers["Access-Control-Allow-Headers"] = req_headers or "*"
+        return resp
+
+    # AI 语义找片 SSE 流式直通代理（/v1/responses, /v1/responses/client-tool-results, /v1/runs/stream）
+    if subpath in ("responses", "responses/client-tool-results", "runs/stream") and request.method == "POST":
+        qs = request.query_string.decode("utf-8")
+        full_path = "/v1/" + subpath + (f"?{qs}" if qs else "")
+        body = request.get_json(silent=True) if request.is_json else None
+        raw_body = None if body is not None else (request.get_data() or None)
+        base, hdrs = _up_headers("POST", full_path)
+        hdrs["Content-Type"] = "application/json"
+        hdrs["Accept"] = request.headers.get("Accept") or "text/event-stream"
+        for hname in ("x-ai-movie-site-host", "x-ai-movie-midnight-access"):
+            val = request.headers.get(hname)
+            if val:
+                hdrs[hname] = val
+        try:
+            up_r = requests.post(
+                base + full_path,
+                json=body if body is not None else None,
+                data=raw_body,
+                headers=hdrs,
+                stream=True,
+                timeout=(10, 120),
+            )
+        except Exception as e:
+            return jsonify({"ok": False, "error": f"AI 语义找片上游连接失败: {e}"}), 502
+
+        ct = up_r.headers.get("Content-Type") or "text/event-stream; charset=utf-8"
+
+        def _gen():
+            try:
+                for chunk in up_r.iter_content(chunk_size=None):
+                    if chunk:
+                        yield chunk
+            finally:
+                try:
+                    up_r.close()
+                except Exception:
+                    pass
+
+        resp = Response(stream_with_context(_gen()), status=up_r.status_code, content_type=ct)
+        resp.headers["Cache-Control"] = "no-cache, no-transform"
+        resp.headers["X-Accel-Buffering"] = "no"
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        resp.headers["Access-Control-Allow-Credentials"] = "true"
         return resp
 
     # 4K / 线路解析快捷通道：优先处理本地网盘票据 (resolve://pan:...)，其余带本地 2 小时缓存走上游解析

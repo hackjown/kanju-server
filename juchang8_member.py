@@ -530,19 +530,29 @@ def midnight_log(uid, action):
 
 
 # ---------------- 后台管理接口 ----------------
+REDEEM_4K_PLANS = {
+    "24h": {"cost": 50, "seconds": 86400, "label": "24小时 4K 原画体验"},
+    "7d": {"cost": 200, "seconds": 7 * 86400, "label": "7天 4K 原画体验"},
+}
+
+
 def _ensure_user_4k_col(c):
     cols = {r[1] for r in c.execute("PRAGMA table_info(users)").fetchall()}
     if "can_4k" not in cols:
         c.execute("ALTER TABLE users ADD COLUMN can_4k INTEGER DEFAULT 0")
+    if "vip_4k_until" not in cols:
+        c.execute("ALTER TABLE users ADD COLUMN vip_4k_until INTEGER DEFAULT 0")
 
 
 def user_can_4k(u):
-    """是否允许观看 4K 片源：仅管理员或后台指定开启 can_4k=1 的账户允许"""
+    """是否允许观看 4K 片源：管理员 / 后台指定永久 4K / 词元兑换的临时 4K 体验未过期"""
     if not u:
         return False
     if u.get("role") == "admin":
         return True
-    return bool(int(u.get("can_4k") or 0))
+    if int(u.get("can_4k") or 0) == 1:
+        return True
+    return int(u.get("vip_4k_until") or 0) > int(time.time())
 
 
 def set_user_4k(uid, enabled):
@@ -552,6 +562,42 @@ def set_user_4k(uid, enabled):
         c.execute("UPDATE users SET can_4k=? WHERE id=?", (1 if enabled else 0, uid))
         c.commit()
         return True
+    finally:
+        c.close()
+
+
+def redeem_4k_pass(uid, plan="24h"):
+    """使用词元兑换临时 4K 原画体验（到期自动回退 1080P）"""
+    p = REDEEM_4K_PLANS.get(str(plan or "").lower())
+    if not p:
+        return None, "不支持的兑换套餐"
+    import juchang8_plus as KP
+    c = _conn()
+    try:
+        _ensure_user_4k_col(c)
+        u = c.execute("SELECT id, role, tokens, growth, COALESCE(can_4k,0) AS can_4k, COALESCE(vip_4k_until,0) AS vip_4k_until FROM users WHERE id=?", (uid,)).fetchone()
+        if not u:
+            return None, "用户不存在"
+        if u["role"] == "admin" or int(u["can_4k"] or 0) == 1:
+            return None, "当前账号已拥有永久 4K 专属权限，无需兑换"
+        cost = p["cost"]
+        cur_tokens = int(u["tokens"] or 0)
+        if cur_tokens < cost:
+            return None, f"词元不足（当前 {cur_tokens}，需要 {cost}）。每日登录 +20 词元，邀请好友 +50 词元。"
+        now = int(time.time())
+        base_until = max(now, int(u["vip_4k_until"] or 0))
+        new_until = base_until + p["seconds"]
+        bal = KP._apply(c, uid, -cost, f"redeem_4k_{plan}")
+        c.execute("UPDATE users SET vip_4k_until=? WHERE id=?", (new_until, uid))
+        c.commit()
+        return {
+            "plan": plan,
+            "label": p["label"],
+            "cost": cost,
+            "tokens": bal,
+            "vip_4k_until": new_until,
+            "can_4k": True,
+        }, None
     finally:
         c.close()
 
@@ -569,7 +615,7 @@ def list_users(q="", page=1, limit=20):
         offset = (max(1, page) - 1) * limit
         params.extend([limit, offset])
         rows = [dict(r) for r in c.execute(
-            f"SELECT id, account, nickname, level, growth, tokens, adult_confirmed, role, status, created_at, last_login, phone, invite_code, COALESCE(can_4k, 0) AS can_4k "
+            f"SELECT id, account, nickname, level, growth, tokens, adult_confirmed, role, status, created_at, last_login, phone, invite_code, COALESCE(can_4k, 0) AS can_4k, COALESCE(vip_4k_until, 0) AS vip_4k_until "
             f"FROM users WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?", params).fetchall()]
         return rows, total
     finally:

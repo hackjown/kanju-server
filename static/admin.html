@@ -1437,7 +1437,7 @@
               <td>${u.nickname || '-'}</td>
               <td>
                 <span class="tag ${u.role === 'admin' ? 'tag-admin' : 'tag-user'}">${u.role === 'admin' ? '管理员' : '普通用户'}</span>
-                ${(u.role === 'admin' || u.can_4k) ? '<span class="tag tag-active" style="margin-left:4px;">4K专属</span>' : ''}
+                ${(u.role === 'admin' || u.can_4k) ? '<span class="tag tag-active" style="margin-left:4px;">4K专属</span>' : ((u.vip_4k_until && u.vip_4k_until * 1000 > Date.now()) ? `<span class="tag tag-active" style="margin-left:4px;">4K体验至 ${formatTime(u.vip_4k_until)}</span>` : '')}
               </td>
               <td>Lv.${u.level || 1}</td>
               <td style="color: var(--primary); font-weight: 700;">${(u.tokens || 0).toLocaleString()}</td>
