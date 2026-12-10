@@ -3373,17 +3373,19 @@ def proxy_v1(subpath):
         resp.headers["Access-Control-Allow-Origin"] = "*"
         return resp
 
-    # 午夜剧场核心权限与流代理拦截（全面开放免阻断）
+    # 午夜剧场核心权限与词元消费规则（普通用户每部消耗 50 词元，同影片不重复扣费，管理员免费）
     if subpath == "midnight-theater/access":
         u = _me()
-        tokens = u.get("tokens", 1800000) if u else 1800000
+        is_adm = bool(u and u.get("role") == "admin")
+        tokens = int(u.get("tokens") or 0) if u else 0
+        play_cost = 0 if is_adm else KM.MIDNIGHT_PLAY_COST
         resp = jsonify({
             "object": "midnight_theater.access",
-            "dev_no_limit": True,
+            "dev_no_limit": is_adm,
             "generation_cost_tokens": 10,
             "history_play_cost_tokens": 0,
-            "public_play_cost_tokens": 0,
-            "similar_recommendation_cost_tokens": 0,
+            "public_play_cost_tokens": play_cost,
+            "similar_recommendation_cost_tokens": play_cost,
             "daily_generation_limit": 100,
             "remaining_generations": 100,
             "remaining_tokens": tokens,
@@ -3393,6 +3395,22 @@ def proxy_v1(subpath):
         resp.headers["Access-Control-Allow-Origin"] = "*"
         resp.headers["Access-Control-Allow-Credentials"] = "true"
         return resp
+
+    if subpath.startswith("midnight-theater/") and subpath.endswith("/play") and request.method == "POST":
+        u = _me()
+        if not u:
+            resp = jsonify({"ok": False, "error": {"code": "login_required", "message": "请先登录后观看午夜剧场（每部消耗 50 词元）"}})
+            resp.status_code = 401
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            return resp
+        bd = request.get_json(silent=True) or {}
+        mkey = str(bd.get("variant_id") or bd.get("id") or bd.get("playlist_id") or subpath)
+        res_m, err_m = KM.charge_midnight_movie(u["id"], mkey)
+        if err_m:
+            resp = jsonify({"ok": False, "error": {"code": "insufficient_tokens", "message": err_m}})
+            resp.status_code = 402
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            return resp
 
     if subpath == "midnight-theater/eligibility":
         resp = jsonify({
@@ -3725,6 +3743,20 @@ def proxy_v1(subpath):
                     is_adult = True
             except Exception:
                 pass
+            if is_adult:
+                u_mid = _me()
+                if not u_mid:
+                    resp = jsonify({"ok": False, "error": {"code": "login_required", "message": "请先登录后观看午夜剧场（每部消耗 50 词元）"}})
+                    resp.status_code = 401
+                    resp.headers["Access-Control-Allow-Origin"] = "*"
+                    return resp
+                mkey = cid_from_ref or ep_info.get("cid") or tok
+                _, err_mid = KM.charge_midnight_movie(u_mid["id"], mkey)
+                if err_mid:
+                    resp = jsonify({"ok": False, "error": {"code": "insufficient_tokens", "message": err_mid}})
+                    resp.status_code = 402
+                    resp.headers["Access-Control-Allow-Origin"] = "*"
+                    return resp
             if is_adult and st == 200 and isinstance(r, dict) and r.get("line_options"):
                 m_title = ""
 

@@ -520,6 +520,44 @@ def hist_del(uid, cid=None):
         c.close()
 
 
+MIDNIGHT_PLAY_COST = 50
+
+
+def charge_midnight_movie(uid, movie_key):
+    """午夜剧场按部扣费（每部 50 词元；管理员免费；同一部影片已解锁则不重复扣费）"""
+    if not uid:
+        return None, "请先登录后观看午夜剧场（每部消耗 50 词元）"
+    mkey = str(movie_key or "").strip() or "midnight_default"
+    import juchang8_plus as KP
+    c = _conn()
+    try:
+        c.execute("""CREATE TABLE IF NOT EXISTS midnight_unlocks (
+            uid INTEGER NOT NULL,
+            movie_key TEXT NOT NULL,
+            cost INTEGER DEFAULT 50,
+            unlocked_at INTEGER,
+            PRIMARY KEY (uid, movie_key)
+        )""")
+        u = c.execute("SELECT id, role, tokens FROM users WHERE id=?", (int(uid),)).fetchone()
+        if not u:
+            return None, "用户不存在，请重新登录"
+        if u["role"] == "admin":
+            return {"charged": False, "cost": 0, "tokens": int(u["tokens"] or 0), "free_admin": True}, None
+        hit = c.execute("SELECT unlocked_at FROM midnight_unlocks WHERE uid=? AND movie_key=?", (int(uid), mkey)).fetchone()
+        if hit:
+            return {"charged": False, "cost": 0, "tokens": int(u["tokens"] or 0), "already_unlocked": True}, None
+        cur_tokens = int(u["tokens"] or 0)
+        if cur_tokens < MIDNIGHT_PLAY_COST:
+            return None, f"词元不足（当前 {cur_tokens}，观看午夜剧场每部需消耗 {MIDNIGHT_PLAY_COST} 词元）。每日登录 +20 词元，邀请好友 +50 词元。"
+        bal = KP._apply(c, int(uid), -MIDNIGHT_PLAY_COST, "midnight_play")
+        c.execute("INSERT OR REPLACE INTO midnight_unlocks(uid, movie_key, cost, unlocked_at) VALUES(?,?,?,?)",
+                  (int(uid), mkey, MIDNIGHT_PLAY_COST, int(time.time())))
+        c.commit()
+        return {"charged": True, "cost": MIDNIGHT_PLAY_COST, "tokens": bal, "already_unlocked": False}, None
+    finally:
+        c.close()
+
+
 def midnight_log(uid, action):
     c = _conn()
     try:
