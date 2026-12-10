@@ -1435,16 +1435,20 @@
               <td>#${u.id}</td>
               <td style="font-weight: 700; color: #fff;">${u.account}</td>
               <td>${u.nickname || '-'}</td>
-              <td><span class="tag ${u.role === 'admin' ? 'tag-admin' : 'tag-user'}">${u.role === 'admin' ? '管理员' : '普通用户'}</span></td>
+              <td>
+                <span class="tag ${u.role === 'admin' ? 'tag-admin' : 'tag-user'}">${u.role === 'admin' ? '管理员' : '普通用户'}</span>
+                ${(u.role === 'admin' || u.can_4k) ? '<span class="tag tag-active" style="margin-left:4px;">4K专属</span>' : ''}
+              </td>
               <td>Lv.${u.level || 1}</td>
               <td style="color: var(--primary); font-weight: 700;">${(u.tokens || 0).toLocaleString()}</td>
               <td>${u.growth || 0}</td>
               <td><span class="tag ${u.status === 'active' ? 'tag-active' : 'tag-banned'}">${u.status === 'active' ? '正常' : '已封禁'}</span></td>
               <td style="font-size: 12px; color: var(--text-muted);">${formatTime(u.created_at)}</td>
               <td>
-                <div style="display: flex; gap: 6px;">
+                <div style="display: flex; gap: 6px; flex-wrap: wrap;">
                   <button class="btn btn-secondary btn-sm" onclick="openTokenModal(${u.id}, '${u.account}')">充值</button>
                   <button class="btn btn-secondary btn-sm" onclick="openPwdModal(${u.id}, '${u.account}')">重置</button>
+                  ${u.role === 'admin' ? '' : `<button class="btn ${u.can_4k ? 'btn-primary' : 'btn-secondary'} btn-sm" onclick="toggleUser4k(${u.id}, ${u.can_4k ? 'false' : 'true'})">${u.can_4k ? '关闭4K' : '开启4K'}</button>`}
                   ${String(u.account).toLowerCase() === 'hackjown' ? '<span class="tag tag-admin">站长账号</span>' : `
                   <button class="btn btn-secondary btn-sm" onclick="toggleUserStatus(${u.id})">${u.status === 'active' ? '禁用' : '启用'}</button>
                   <button class="btn btn-danger btn-sm" onclick="deleteUser(${u.id}, '${u.account}')">删除</button>`}
@@ -1528,6 +1532,21 @@
         if (data.ok) { showToast('账号已删除'); loadUsers(); }
         else showToast(data.error || '删除失败', 'error');
       } catch (e) { showToast('删除失败', 'error'); }
+    }
+
+    async function toggleUser4k(uid, enable) {
+      try {
+        const res = await fetch(`/api/admin/users/${uid}/set-4k`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ can_4k: enable })
+        });
+        const d = await res.json();
+        if (d.ok) {
+          showToast(enable ? '已为该用户开启 4K 专属权限' : '已关闭该用户的 4K 权限（默认播放 1080P）');
+          loadUsers();
+        } else { showToast(d.error || '设置失败', 'error'); }
+      } catch (e) { showToast('请求失败', 'error'); }
     }
 
     async function toggleUserStatus(uid) {
@@ -2460,7 +2479,7 @@
           return;
         }
         resBox.innerHTML = `
-          <div style="color: #10b981; margin-bottom: 8px;">🎉 成功匹配到 ${d.results.length} 条 115 优质资源并已自动沉淀至看剧AI片单索引库：</div>
+          <div style="color: #10b981; margin-bottom: 8px;">🎉 成功匹配到 ${d.results.length} 条 115 优质资源并已自动沉淀至剧场吧AI片单索引库：</div>
           <div style="display: flex; flex-direction: column; gap: 8px;">
             ${d.results.map(r => `
               <div style="background: var(--bg-card); padding: 10px; border-radius: 6px; border: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;">

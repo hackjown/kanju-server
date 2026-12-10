@@ -514,9 +514,36 @@ def midnight_log(uid, action):
 
 
 # ---------------- 后台管理接口 ----------------
+def _ensure_user_4k_col(c):
+    cols = {r[1] for r in c.execute("PRAGMA table_info(users)").fetchall()}
+    if "can_4k" not in cols:
+        c.execute("ALTER TABLE users ADD COLUMN can_4k INTEGER DEFAULT 0")
+
+
+def user_can_4k(u):
+    """是否允许观看 4K 片源：仅管理员或后台指定开启 can_4k=1 的账户允许"""
+    if not u:
+        return False
+    if u.get("role") == "admin":
+        return True
+    return bool(int(u.get("can_4k") or 0))
+
+
+def set_user_4k(uid, enabled):
+    c = _conn()
+    try:
+        _ensure_user_4k_col(c)
+        c.execute("UPDATE users SET can_4k=? WHERE id=?", (1 if enabled else 0, uid))
+        c.commit()
+        return True
+    finally:
+        c.close()
+
+
 def list_users(q="", page=1, limit=20):
     c = _conn()
     try:
+        _ensure_user_4k_col(c)
         where = "1=1"
         params = []
         if q:
@@ -526,7 +553,7 @@ def list_users(q="", page=1, limit=20):
         offset = (max(1, page) - 1) * limit
         params.extend([limit, offset])
         rows = [dict(r) for r in c.execute(
-            f"SELECT id, account, nickname, level, growth, tokens, adult_confirmed, role, status, created_at, last_login, phone, invite_code "
+            f"SELECT id, account, nickname, level, growth, tokens, adult_confirmed, role, status, created_at, last_login, phone, invite_code, COALESCE(can_4k, 0) AS can_4k "
             f"FROM users WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?", params).fetchall()]
         return rows, total
     finally:

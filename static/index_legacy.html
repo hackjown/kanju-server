@@ -95,7 +95,7 @@ footer{max-width:1400px;margin:0 auto;padding:22px 20px 40px;color:#5d5a52;font-
 </head>
 <body>
 <header><div class="bar">
-  <div class="logo">看剧<b>AI</b> <span style="font-size:11px;color:#5d5a52;font-weight:400">复刻站</span></div>
+  <div class="logo">剧场吧<b>AI</b> <span style="font-size:11px;color:#5d5a52;font-weight:400">复刻站</span></div>
   <div class="search"><input id="q" placeholder="搜索影片 / 剧名…"/><button id="btnq">搜索</button></div>
   <div id="stat">正在连接上游…</div>
 </div></header>
@@ -589,7 +589,7 @@ setTimeout(kjInit, 400);
     /* 分享 */
     bar.appendChild(btn('分享', function(){
       var url = location.origin + '/?token=' + encodeURIComponent(token);
-      if(navigator.share){ navigator.share({title: curTitle || '看剧AI', url: url}).catch(function(){}); }
+      if(navigator.share){ navigator.share({title: curTitle || '剧场吧AI', url: url}).catch(function(){}); }
       else if(navigator.clipboard){ navigator.clipboard.writeText(url).then(function(){ toast('播放链接已复制'); }); }
       else { window.prompt('复制此链接分享', url); }
     }));
@@ -1122,7 +1122,7 @@ setTimeout(kjInit, 400);
   /* ---------- 认证 ---------- */
   function openAuth(m){
     mode=m||'login';
-    $('kjAuthTitle').textContent = mode==='login'?'登录 看剧AI':'注册 看剧AI';
+    $('kjAuthTitle').textContent = mode==='login'?'登录 剧场吧AI':'注册 剧场吧AI';
     $('kjAuthTip').textContent = mode==='login'?'登录后收藏、观看历史、进度会跟随账号':'注册需邀请码；注册后自动登录';
     $('kjAuthBtn').textContent = mode==='login'?'登录':'注册并登录';
     $('kjInviteWrap').style.display = mode==='login'?'none':'block';
@@ -1621,7 +1621,7 @@ function castDialog(){
   if(needLogin()) return;
   req('/cast/pair',{method:'POST',body:{}}).then(function(d){
     if(!d.ok){ toast(d.error||'生成配对码失败'); return; }
-    var m=modal('<h3>投屏到电视</h3><p style="color:var(--dim);font-size:13px">在电视端打开看剧AI，输入下面的配对码（10 分钟内有效）：</p><div style="font-size:34px;font-weight:800;letter-spacing:8px;color:var(--acc);text-align:center;padding:10px 0">'+X(d.code)+'</div><div id="castDevs" style="color:var(--dim);font-size:13px"></div><div class="rowb"><button class="kj5btn" id="castX">完成</button></div>');
+    var m=modal('<h3>投屏到电视</h3><p style="color:var(--dim);font-size:13px">在电视端打开剧场吧AI，输入下面的配对码（10 分钟内有效）：</p><div style="font-size:34px;font-weight:800;letter-spacing:8px;color:var(--acc);text-align:center;padding:10px 0">'+X(d.code)+'</div><div id="castDevs" style="color:var(--dim);font-size:13px"></div><div class="rowb"><button class="kj5btn" id="castX">完成</button></div>');
     m.querySelector('#castX').onclick=function(){ m.remove(); };
     req('/cast/devices').then(function(r){ var elx=m.querySelector('#castDevs'); if(elx&&r.items&&r.items.length) elx.textContent='已配对设备：'+r.items.map(function(x){ return x.device_name; }).join('、'); });
   });

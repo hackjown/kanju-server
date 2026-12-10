@@ -941,6 +941,9 @@ def _resolve_pan_ticket_line(ticket):
     ep_num = meta.get("ep")
     strict_ep = bool(meta.get("strict"))
 
+    if not KM.user_can_4k(_me()):
+        return 403, {"ok": False, "error": {"code": "4k_forbidden", "message": "当前账号仅支持 1080P 极速播放，如需 4K 权限请联系管理员开启"}}
+
     if pan_type == "uc":
         return 502, {"ok": False, "error": {"code": "pan_disabled", "message": "UC网盘播放已停用，仅保留115与夸克4K"}}
 
@@ -3667,6 +3670,7 @@ def proxy_v1(subpath):
             m_year = (_cd.get("year") if isinstance(_cd, dict) else None) or r.get("year")
             hist_cid = cid_from_ref or ep_info.get("cid") or ""
             _u_hist = _me()
+            allow_4k = KM.user_can_4k(_u_hist)
             last_hist = None
             try:
                 last_hist = KM.hist_get_line(_u_hist["id"] if _u_hist else None, cid=hist_cid, title=m_title)
@@ -3675,16 +3679,16 @@ def proxy_v1(subpath):
             pan_shares = []
 
             if m_title:
-                # 1. 获取网盘资源 (仅保留 115、夸克；前端播放停用 UC)：严格只保留真 4K 资源，非 4K 资源直接剔除
+                # 1. 获取网盘资源 (仅对管理员/指定 4K 账号启用，普通用户跳过搜盘直接走最快 1080P 源)
                 try:
                     import juchang8_qu as QU
                     pan_shares = [
                         s for s in (_pan_search_budget(m_title, 5.0) or [])
                         if (s.get("pan_type") or "quark").lower() in ("115", "quark")
                         and not QU.is_non_4k_text(f"{s.get('quality_tag') or ''} {s.get('title') or ''}")
-                    ]
+                    ] if allow_4k else []
                     # 若历史记录里保存了上次播放的网盘分享（如夸克/115），确保该分享一定在候选首位（即使本次搜盘超时或顺序变化）
-                    if last_hist and last_hist.get("pan_pwd_id") and (last_hist.get("play_from") or "").startswith("pan_"):
+                    if allow_4k and last_hist and last_hist.get("pan_pwd_id") and (last_hist.get("play_from") or "").startswith("pan_"):
                         lpwd = last_hist["pan_pwd_id"].strip()
                         lpt = last_hist["play_from"][4:].lower()
                         if lpwd and lpt in playable_pans and not any((s.get("pwd_id") or "") == lpwd for s in pan_shares):
@@ -3867,29 +3871,45 @@ def proxy_v1(subpath):
                 else:
                     juchang8_normal_lines.append(l)
 
-            # 4. 按严格优先次序合并并赋权：
-            # 第一梯队：网盘资源 (weight: 4000+)
-            # 第二梯队：剧场8的4K (weight: 3000+)
-            # 第三梯队：我们的4K采集源 (weight: 2000+)
-            # 第四梯队：普通采集源 (weight: 1000)
+            # 4. 按权限合并并赋权：
+            # - 管理员 / 指定 4K 账号：网盘 4K (4000+) -> 剧场8 4K (3000+) -> 采集 4K (2000+) -> 1080P 普通源 (1000-)
+            # - 其他普通注册用户 / 游客：仅提供最快的 1080P/高清普通源（直链优先），不提供 4K 线路
             ordered_lines = []
-
-            for i, l in enumerate(pan_lines):
-                l["preference_weight"] = 4000 - i * 10
-                ordered_lines.append(l)
-
-            for i, l in enumerate(juchang8_4k_lines):
-                l["preference_weight"] = 3000 - i * 10
-                ordered_lines.append(l)
-
-            for i, l in enumerate(collector_4k_lines):
-                l["preference_weight"] = 2000 - i * 10
-                ordered_lines.append(l)
-
             normal_combined = juchang8_normal_lines + collector_normal_lines
-            for i, l in enumerate(normal_combined):
-                l["preference_weight"] = 1000 - i * 10
-                ordered_lines.append(l)
+
+            if allow_4k:
+                for i, l in enumerate(pan_lines):
+                    l["preference_weight"] = 4000 - i * 10
+                    ordered_lines.append(l)
+
+                for i, l in enumerate(juchang8_4k_lines):
+                    l["preference_weight"] = 3000 - i * 10
+                    ordered_lines.append(l)
+
+                for i, l in enumerate(collector_4k_lines):
+                    l["preference_weight"] = 2000 - i * 10
+                    ordered_lines.append(l)
+
+                for i, l in enumerate(normal_combined):
+                    l["preference_weight"] = 1000 - i * 10
+                    ordered_lines.append(l)
+            else:
+                # 普通用户优先排最快直链 1080P 源（direct > parse，1080P 标签靠前）
+                def _fast_1080_rank(ln):
+                    direct = 0 if (ln.get("resolve_mode") == "direct" or not ln.get("resolve_required")) else 1
+                    lbl = ((ln.get("label") or "") + " " + (ln.get("display_label") or "")).upper()
+                    is_1080 = 0 if ("1080" in lbl or "超清" in lbl or "蓝光" in lbl or "高清" in lbl) else 1
+                    return (direct, is_1080)
+
+                normal_combined.sort(key=_fast_1080_rank)
+                for i, l in enumerate(normal_combined):
+                    l["preference_weight"] = 2000 - i * 10
+                    ordered_lines.append(l)
+                # 仅当完全没有普通源时才兜底保留采集/上游线路，避免无法播放
+                if not ordered_lines:
+                    for i, l in enumerate(collector_4k_lines + juchang8_4k_lines):
+                        l["preference_weight"] = 1000 - i * 10
+                        ordered_lines.append(l)
 
             # 5. 确定默认选中并置顶生效的第 1 条线路 (selected / default_priority)：
             # 最高优先级：若播放历史记录了该影片上次播放的片源（如夸克网盘 / 115 / 指定线路），优先精准续播同一片源！
@@ -3943,11 +3963,11 @@ def proxy_v1(subpath):
                 ln.pop("_pan_pwd_id", None)
 
             if not chosen_line:
-                if bound_pan_lines:
+                if allow_4k and bound_pan_lines:
                     chosen_line = bound_pan_lines[0]
-                elif juchang8_4k_lines:
+                elif allow_4k and juchang8_4k_lines:
                     chosen_line = juchang8_4k_lines[0]
-                elif collector_4k_lines:
+                elif allow_4k and collector_4k_lines:
                     chosen_line = collector_4k_lines[0]
                 elif normal_combined:
                     chosen_line = normal_combined[0]
@@ -4223,6 +4243,15 @@ def api_admin_set_role(uid):
     role = d.get("role") or "user"
     KM.set_user_role(uid, role)
     return jsonify({"ok": True})
+
+
+@app.route("/api/admin/users/<int:uid>/set-4k", methods=["POST"])
+@_admin_required
+def api_admin_set_4k(uid):
+    d = request.get_json(silent=True) or {}
+    enabled = bool(d.get("can_4k"))
+    KM.set_user_4k(uid, enabled)
+    return jsonify({"ok": True, "can_4k": 1 if enabled else 0})
 
 
 @app.route("/api/admin/users/<int:uid>", methods=["DELETE"])
