@@ -841,32 +841,133 @@ def h_bootstrap(conn, m):
     }
 
 
+def _tv_user_can_adult(conn):
+    """检查当前配对电视的账号是否拥有「午夜片源」权限（管理员或后台显式授权用户）"""
+    lid = _local_uid(conn)
+    KM = _km()
+    if not lid or not KM:
+        return False
+    try:
+        c = KM._conn()
+        r = c.execute("SELECT * FROM users WHERE id=?", (lid,)).fetchone()
+        c.close()
+        if not r:
+            return False
+        return bool(KM.user_can_adult_source(dict(r)))
+    except Exception:
+        return False
+
+
+def _kc():
+    try:
+        import juchang8_collector as KC
+        return KC
+    except Exception:
+        return None
+
+
+def _adult_item_to_tv_card(src_id, src_name, it):
+    vid = f"col_adult_{src_id}_{it.get('vod_id')}"
+    title = (it.get("title") or "").strip()
+    if not title:
+        return None
+    card = {
+        "variant_id": vid,
+        "title": title,
+        "poster_url": it.get("poster") or None,
+        "content_kind": "movie",
+        "remarks": it.get("remarks") or "HD",
+        "subtitle": " · ".join(x for x in (it.get("type_name"), src_name) if x) or src_name,
+        "genres": [x for x in ("18+", it.get("type_name"), src_name) if x],
+        "has_playback": True,
+    }
+    return {k: v for k, v in card.items() if v is not None}
+
+
+def _adult_tv_sections(per=8):
+    """把已启用的午夜成人源转为 TV 首页栏目（优先读取磁盘预热缓存，0ms 秒出）"""
+    KC = _kc()
+    if not KC:
+        return []
+    out = []
+    for s in KC.list_sources(include_disabled=False, adult_only=True):
+        sid = s["id"]
+        sname = s.get("name") or f"成人源{sid}"
+        # 优先仅用已缓存的第 1 页（不阻塞 TV 首页加载）；未命中时短超时兜底
+        res = KC.browse_single_source(sid, page=1, timeout=4, force_refresh=False)
+        if not res or not res.get("ok") or not res.get("items"):
+            continue
+        cards = []
+        for it in (res.get("items") or [])[:per]:
+            c = _adult_item_to_tv_card(sid, sname, it)
+            if c:
+                cards.append(c)
+        if not cards:
+            continue
+        total = int(res.get("total") or len(cards))
+        out.append({
+            "id": f"adult_src_{sid}",
+            "title": f"🔞 {sname}",
+            "subtitle": f"午夜专属 · 共 {total} 部 · 自动去广告/多源测速",
+            "more_available": True,
+            "cards": cards,
+        })
+    return out
+
+
 def h_home(conn, m):
     feed = API.feed()
-    secs = feed.get("sections") or []
+    secs = list(feed.get("sections") or [])
     lim = max(1, min(8, int(m.get("section_limit") or 3)))
     per = max(1, min(20, int(m.get("cards_per_section") or 8)))
     off = _dec_cursor(m.get("cursor"), "tv-home-v1") if m.get("cursor") else 0
-    out = [_tv_section(s, per) for s in secs[off:off + lim]]
+    adult_secs = _adult_tv_sections(per) if _tv_user_can_adult(conn) else []
+    total_all = len(secs) + len(adult_secs)
+    combined = [_tv_section(s, per) for s in secs] + adult_secs
+    out = combined[off:off + lim]
     nxt = off + lim
     return {
         "type": "receiver.home_response", "request_id": m.get("request_id"),
         "sections": out,
-        "next_cursor": _enc_cursor("tv-home-v1", nxt) if nxt < len(secs) else None,
+        "next_cursor": _enc_cursor("tv-home-v1", nxt) if nxt < total_all else None,
         "meta": {"section_offset": off, "section_limit": lim, "cards_per_section": per,
-                 "returned_sections": len(out), "total_sections": len(secs)},
+                 "returned_sections": len(out), "total_sections": total_all},
         "generated_at": _iso(), "expires_at": _iso(_now() + 600),
     }
 
 
 def h_section_browse(conn, m):
-    sid = m.get("section_id")
+    sid = m.get("section_id") or ""
+    page = _dec_cursor(m.get("cursor"), "tv-browse-v1") if m.get("cursor") else 1
+    page = max(1, page)
+    # 午夜专属成人片源栏目分页浏览
+    if str(sid).startswith("adult_src_"):
+        if not _tv_user_can_adult(conn):
+            raise ReqError("forbidden", "无权限访问午夜片源，请联系管理员开通")
+        KC = _kc()
+        if not KC:
+            raise ReqError("unavailable", "采集服务不可用")
+        try:
+            src_id = int(str(sid).split("_")[-1])
+        except Exception:
+            raise ReqError("not_found", "片源不存在")
+        res = KC.browse_single_source(src_id, page=page, timeout=12)
+        if not res or not res.get("ok"):
+            raise ReqError("unavailable", (res or {}).get("error") or "加载片源失败")
+        sname = (res.get("source") or {}).get("name") or f"成人源{src_id}"
+        cards = [x for x in (_adult_item_to_tv_card(src_id, sname, it) for it in (res.get("items") or [])) if x]
+        pagecount = int(res.get("pagecount") or 1)
+        total = int(res.get("total") or len(cards))
+        return {
+            "type": "receiver.section_browse_response", "request_id": m.get("request_id"),
+            "section": {"id": sid, "title": f"🔞 {sname}", "subtitle": f"共 {total} 部 · 第 {page} / {pagecount} 页"},
+            "cards": cards,
+            "next_cursor": _enc_cursor("tv-browse-v1", page + 1) if (page < pagecount and cards) else None,
+        }
     feed = API.feed()
     sec = next((s for s in feed.get("sections") or [] if s.get("id") == sid), None)
     if not sec:
         raise ReqError("not_found", "栏目不存在或已下线")
-    page = _dec_cursor(m.get("cursor"), "tv-browse-v1") if m.get("cursor") else 1
-    page = max(1, page)
     cards, has_more = [], False
     b = sec.get("browse") or {}
     if b.get("path"):
@@ -898,6 +999,19 @@ def h_quick_search(conn, m):
         if st == 200 and isinstance(d, dict):
             items = [x for x in (tv_card(c) for c in d.get("cards") or d.get("items") or []) if x]
             total = int(d.get("total") or (d.get("pagination") or {}).get("total") or (off + len(items) + (lim if len(items) >= lim else 0)))
+        # 有午夜片源权限的账号在 TV 搜索时同步检索成人采集源（搜番号时置顶展示）
+        if _tv_user_can_adult(conn):
+            KC = _kc()
+            if KC:
+                try:
+                    adult_raw = KC.browse_adult_sources(q=q, page=page, limit=min(12, lim), timeout=4)
+                    adult_cards = [x for x in (tv_card(c) for c in adult_raw) if x]
+                    if adult_cards:
+                        is_code_q = bool(KC._CODE_RE.search(q))
+                        items = (adult_cards + items) if is_code_q else (items + adult_cards)
+                        total += len(adult_cards)
+                except Exception:
+                    pass
     has_more = len(items) >= lim and off + len(items) < max(total, off + len(items) + 1)
     return {
         "type": "receiver.quick_search_response", "request_id": m.get("request_id"),
