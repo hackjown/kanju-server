@@ -1221,6 +1221,114 @@ def _proxy_prefix():
     return host_url
 
 
+def _strip_m3u8_ads(txt, base_url=""):
+    """智能检测并剔除 HLS m3u8 中的贴片广告（片头/中插/片尾赌博等 DISCONTINUITY 拼接广告切片）"""
+    if "#EXT-X-DISCONTINUITY" not in txt or "#EXTINF:" not in txt:
+        return txt
+    try:
+        lines = [l.strip() for l in txt.splitlines() if l.strip()]
+        header = []
+        blocks = []
+        cur = []
+        footer = []
+        in_body = False
+        for l in lines:
+            if l == "#EXT-X-ENDLIST":
+                footer.append(l)
+                continue
+            if not in_body:
+                if l.startswith("#EXTINF:") or l.startswith("#EXT-X-KEY:") or l.startswith("#EXT-X-DISCONTINUITY") or (not l.startswith("#")):
+                    in_body = True
+                else:
+                    header.append(l)
+                    continue
+            if l == "#EXT-X-DISCONTINUITY":
+                if cur:
+                    blocks.append(cur)
+                    cur = []
+            else:
+                cur.append(l)
+        if cur:
+            blocks.append(cur)
+        if len(blocks) < 2:
+            return txt
+
+        def _dir_prefix(seg_u):
+            full = urllib.parse.urljoin(base_url, seg_u) if base_url else seg_u
+            p = urllib.parse.urlparse(full)
+            path = p.path or ""
+            d = path.rsplit("/", 1)[0] if "/" in path else ""
+            return f"{p.netloc}{d}"
+
+        stats = []
+        prefix_dur = {}
+        total_dur_all = 0.0
+        for blk in blocks:
+            dur = 0.0
+            segs = 0
+            prefixes = {}
+            has_aes = False
+            has_none_key = False
+            for l in blk:
+                if l.startswith("#EXTINF:"):
+                    try:
+                        dur += float(l.split(":", 1)[1].split(",", 1)[0])
+                    except Exception:
+                        pass
+                elif l.startswith("#EXT-X-KEY:"):
+                    if "METHOD=NONE" in l.upper():
+                        has_none_key = True
+                    elif "AES-128" in l.upper():
+                        has_aes = True
+                elif not l.startswith("#"):
+                    segs += 1
+                    px = _dir_prefix(l)
+                    prefixes[px] = prefixes.get(px, 0) + 1
+            dom_px = max(prefixes.items(), key=lambda x: x[1])[0] if prefixes else ""
+            stats.append({"blk": blk, "dur": dur, "segs": segs, "px": dom_px, "aes": has_aes, "none_key": has_none_key})
+            if dom_px:
+                prefix_dur[dom_px] = prefix_dur.get(dom_px, 0.0) + dur
+            total_dur_all += dur
+
+        if not prefix_dur or total_dur_all < 60:
+            return txt
+
+        main_px = max(prefix_dur.items(), key=lambda x: x[1])[0]
+        main_has_aes = any(s["aes"] for s in stats if s["px"] == main_px)
+        kept = []
+        removed_dur = 0.0
+        removed_cnt = 0
+        for s in stats:
+            is_ad = False
+            if s["segs"] == 0:
+                is_ad = True
+            elif s["px"] and s["px"] != main_px and s["dur"] <= 95.0:
+                # 典型拼接贴片广告：不同目录前缀且时长 <= 95 秒（如片头/中插赌博广告）
+                is_ad = True
+            elif main_has_aes and s["none_key"] and not s["aes"] and s["dur"] <= 60.0 and total_dur_all > 300.0:
+                # 正片全程 AES-128 加密，插播未加密短片段
+                is_ad = True
+            if is_ad:
+                removed_dur += s["dur"]
+                removed_cnt += 1
+            else:
+                kept.append(s["blk"])
+
+        if removed_cnt == 0 or not kept:
+            return txt
+
+        out_lines = list(header)
+        for idx, blk in enumerate(kept):
+            if idx > 0:
+                out_lines.append("#EXT-X-DISCONTINUITY")
+            out_lines.extend(blk)
+        out_lines.extend(footer)
+        print(f"[AdStrip] 自动剔除 {removed_cnt} 段贴片广告（共跳过 {removed_dur:.1f}s）", flush=True)
+        return "\n".join(out_lines)
+    except Exception:
+        return txt
+
+
 def proxy_m3u8_directly(u, ref):
     """就地重写并直出 m3u8 播放列表；若上游实际返回的是 MP4 等二进制流，则自动无缝流式透传，绝不整文件读入内存"""
     import urllib.parse as up
@@ -1293,6 +1401,7 @@ def proxy_m3u8_directly(u, ref):
 
     txt = bytes(buf).decode("utf-8", "ignore")
     base_url = r.url
+    txt = _strip_m3u8_ads(txt, base_url)
     out = []
     for line in txt.splitlines():
         s = line.strip()
@@ -3513,10 +3622,15 @@ def proxy_v1(subpath):
             if not u_str:
                 continue
             uk = "m3u8" if ".m3u8" in u_str.lower() else ("mp4" if ".mp4" in u_str.lower() else "player")
+            play_u = (
+                f"/proxy?u={urllib.parse.quote(u_str, safe='')}&format=m3u8"
+                if uk == "m3u8"
+                else (f"/proxy?u={urllib.parse.quote(u_str, safe='')}" if uk == "mp4" else u_str)
+            )
             line_opts.append({
                 "id": f"col_adult:{item['source_key']}:{p_idx+1}",
-                "label": f"{item['source_name']} · {pl.get('from') or '线路'}",
-                "display_label": f"{item['source_name']} · {pl.get('from') or '线路'}",
+                "label": f"{item['source_name']} · {pl.get('from') or '线路'}（已去广告）" if uk == "m3u8" else f"{item['source_name']} · {pl.get('from') or '线路'}",
+                "display_label": f"{item['source_name']} · {pl.get('from') or '线路'}（已去广告）" if uk == "m3u8" else f"{item['source_name']} · {pl.get('from') or '线路'}",
                 "play_from": pl.get("from") or item["source_key"],
                 "provider_id": "local_collector_adult",
                 "resolve_mode": "direct",
@@ -3527,7 +3641,7 @@ def proxy_v1(subpath):
                 "preference_weight": 3000 - p_idx * 10,
                 "minimum_user_level": 0,
                 "price_multiplier_bps": 0,
-                "url": u_str,
+                "url": play_u,
                 "url_kind": uk,
             })
         resp = jsonify({

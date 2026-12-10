@@ -400,8 +400,32 @@ def browse_single_source(source_id, q="", type_id="", page=1, timeout=18, force_
                 lines.append({"from": pl.get("from") or "线路", "episodes": eps})
         if not lines:
             continue
+        vod_id_s = str(it.get("vod_id") or "")
+        vid_key = f"col_adult_{src['id']}_{vod_id_s}"
+        if len(_ADULT_VOD_CACHE) > 2000:
+            _ADULT_VOD_CACHE.clear()
+        _ADULT_VOD_CACHE[vid_key] = {
+            "item": {
+                "source_id": src["id"],
+                "source_name": src["name"],
+                "source_key": src["key"],
+                "is_4k": int(src.get("is_4k") or 0),
+                "vod_id": vod_id_s,
+                "vod_name": (it.get("vod_name") or "").strip(),
+                "vod_pic": (it.get("vod_pic") or "").strip(),
+                "vod_actor": (it.get("vod_actor") or "").strip(),
+                "vod_director": (it.get("vod_director") or "").strip(),
+                "vod_year": (it.get("vod_year") or "").strip(),
+                "vod_area": (it.get("vod_area") or "").strip(),
+                "vod_remarks": (it.get("vod_remarks") or "").strip(),
+                "vod_content": (it.get("vod_content") or it.get("vod_blurb") or "").strip(),
+                "type_name": (it.get("type_name") or "").strip(),
+                "play_lines": play_lines_raw,
+            },
+            "expire_at": int(time.time()) + 7200,
+        }
         items.append({
-            "vod_id": str(it.get("vod_id") or ""),
+            "vod_id": vod_id_s,
             "title": (it.get("vod_name") or "").strip(),
             "poster": (it.get("vod_pic") or "").strip(),
             "remarks": (it.get("vod_remarks") or "").strip(),
