@@ -1442,6 +1442,7 @@
               <td>
                 <span class="tag ${u.role === 'admin' ? 'tag-admin' : 'tag-user'}">${u.role === 'admin' ? '管理员' : '普通用户'}</span>
                 ${(u.role === 'admin' || u.can_4k) ? '<span class="tag tag-active" style="margin-left:4px;">4K专属</span>' : ((u.vip_4k_until && u.vip_4k_until * 1000 > Date.now()) ? `<span class="tag tag-active" style="margin-left:4px;">4K体验至 ${formatTime(u.vip_4k_until)}</span>` : '')}
+                ${(u.role === 'admin' || u.can_adult_source) ? '<span class="tag" style="margin-left:4px;background:rgba(236,72,153,0.18);color:#f472b6;">🔞午夜片源</span>' : ''}
               </td>
               <td>Lv.${u.level || 1}</td>
               <td style="color: var(--primary); font-weight: 700;">${(u.tokens || 0).toLocaleString()}</td>
@@ -1453,6 +1454,7 @@
                   <button class="btn btn-secondary btn-sm" onclick="openTokenModal(${u.id}, '${u.account}')">充值</button>
                   <button class="btn btn-secondary btn-sm" onclick="openPwdModal(${u.id}, '${u.account}')">重置</button>
                   ${u.role === 'admin' ? '' : `<button class="btn ${u.can_4k ? 'btn-primary' : 'btn-secondary'} btn-sm" onclick="toggleUser4k(${u.id}, ${u.can_4k ? 'false' : 'true'})">${u.can_4k ? '关闭4K' : '开启4K'}</button>`}
+                  ${u.role === 'admin' ? '' : `<button class="btn ${u.can_adult_source ? 'btn-primary' : 'btn-secondary'} btn-sm" style="${u.can_adult_source ? 'background:#ec4899;border-color:#ec4899;color:#fff;' : ''}" onclick="toggleUserAdultSource(${u.id}, ${u.can_adult_source ? 'false' : 'true'})">${u.can_adult_source ? '关闭片源' : '开启片源'}</button>`}
                   ${String(u.account).toLowerCase() === 'hackjown' ? '<span class="tag tag-admin">站长账号</span>' : `
                   <button class="btn btn-secondary btn-sm" onclick="toggleUserStatus(${u.id})">${u.status === 'active' ? '禁用' : '启用'}</button>
                   <button class="btn btn-danger btn-sm" onclick="deleteUser(${u.id}, '${u.account}')">删除</button>`}
@@ -1548,6 +1550,21 @@
         const d = await res.json();
         if (d.ok) {
           showToast(enable ? '已为该用户开启 4K 专属权限' : '已关闭该用户的 4K 权限（默认播放 1080P）');
+          loadUsers();
+        } else { showToast(d.error || '设置失败', 'error'); }
+      } catch (e) { showToast('请求失败', 'error'); }
+    }
+
+    async function toggleUserAdultSource(uid, enable) {
+      try {
+        const res = await fetch(`/api/admin/users/${uid}/set-adult-source`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ can_adult_source: enable })
+        });
+        const d = await res.json();
+        if (d.ok) {
+          showToast(enable ? '已为该用户开启午夜剧场「片源」权限' : '已关闭该用户的午夜剧场「片源」权限');
           loadUsers();
         } else { showToast(d.error || '设置失败', 'error'); }
       } catch (e) { showToast('请求失败', 'error'); }

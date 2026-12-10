@@ -580,6 +580,28 @@ def _ensure_user_4k_col(c):
         c.execute("ALTER TABLE users ADD COLUMN can_4k INTEGER DEFAULT 0")
     if "vip_4k_until" not in cols:
         c.execute("ALTER TABLE users ADD COLUMN vip_4k_until INTEGER DEFAULT 0")
+    if "can_adult_source" not in cols:
+        c.execute("ALTER TABLE users ADD COLUMN can_adult_source INTEGER DEFAULT 0")
+
+
+def user_can_adult_source(u):
+    """是否允许查看午夜剧场「片源」专属成人源解析页：默认不开放，仅管理员或管理员指定的账号可查看"""
+    if not u:
+        return False
+    if u.get("role") == "admin":
+        return True
+    return int(u.get("can_adult_source") or 0) == 1
+
+
+def set_user_adult_source(uid, enabled):
+    c = _conn()
+    try:
+        _ensure_user_4k_col(c)
+        c.execute("UPDATE users SET can_adult_source=? WHERE id=?", (1 if enabled else 0, uid))
+        c.commit()
+        return True
+    finally:
+        c.close()
 
 
 def user_can_4k(u):
@@ -653,7 +675,7 @@ def list_users(q="", page=1, limit=20):
         offset = (max(1, page) - 1) * limit
         params.extend([limit, offset])
         rows = [dict(r) for r in c.execute(
-            f"SELECT id, account, nickname, level, growth, tokens, adult_confirmed, role, status, created_at, last_login, phone, invite_code, COALESCE(can_4k, 0) AS can_4k, COALESCE(vip_4k_until, 0) AS vip_4k_until "
+            f"SELECT id, account, nickname, level, growth, tokens, adult_confirmed, role, status, created_at, last_login, phone, invite_code, COALESCE(can_4k, 0) AS can_4k, COALESCE(vip_4k_until, 0) AS vip_4k_until, COALESCE(can_adult_source, 0) AS can_adult_source "
             f"FROM users WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?", params).fetchall()]
         return rows, total
     finally:

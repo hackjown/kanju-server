@@ -2010,6 +2010,53 @@ def midnight_theater():
     return send_from_directory(os.path.join(HERE, "static"), "index.html")
 
 
+@app.route("/api/midnight/sources/access", methods=["GET"])
+def api_midnight_sources_access():
+    """检查当前登录用户是否拥有午夜剧场「片源」专属权限，并返回已启用的成人采集源列表"""
+    u = _me()
+    allowed = KM.user_can_adult_source(u)
+    if not allowed:
+        return jsonify({"ok": True, "allowed": False, "sources": []})
+    srcs = [
+        {"id": s["id"], "name": s["name"], "is_4k": int(s.get("is_4k") or 0), "latency_ms": s.get("latency_ms", -1)}
+        for s in KC.list_sources(include_disabled=False, adult_only=True)
+    ]
+    return jsonify({"ok": True, "allowed": True, "sources": srcs})
+
+
+@app.route("/api/midnight/sources/<int:sid>/categories", methods=["GET"])
+def api_midnight_source_categories(sid):
+    if not KM.user_can_adult_source(_me()):
+        return jsonify({"ok": False, "error": "无权限访问午夜片源，请联系管理员开通"}), 403
+    return jsonify({"ok": True, "categories": KC.get_source_categories(sid)})
+
+
+@app.route("/api/midnight/sources/<int:sid>/browse", methods=["GET"])
+def api_midnight_source_browse(sid):
+    if not KM.user_can_adult_source(_me()):
+        return jsonify({"ok": False, "error": "无权限访问午夜片源，请联系管理员开通"}), 403
+    q = (request.args.get("q") or "").strip()
+    tid = (request.args.get("t") or "").strip()
+    pg = max(1, int(request.args.get("page") or 1))
+    res = KC.browse_single_source(sid, q=q, type_id=tid, page=pg, timeout=10)
+    return jsonify(res), (200 if res.get("ok") else 502)
+
+
+@app.route("/api/midnight/sources/<int:sid>/play", methods=["POST"])
+def api_midnight_source_play(sid):
+    u = _me()
+    if not KM.user_can_adult_source(u):
+        return jsonify({"ok": False, "error": "无权限访问午夜片源，请联系管理员开通"}), 403
+    d = request.get_json(silent=True) or {}
+    vod_id = str(d.get("vod_id") or "").strip()
+    if not vod_id:
+        return jsonify({"ok": False, "error": "缺少 vod_id"}), 400
+    res_m, err_m = KM.charge_midnight_movie(u["id"], f"col_adult_{sid}_{vod_id}")
+    if err_m:
+        return jsonify({"ok": False, "error": err_m}), 402
+    return jsonify({"ok": True, **(res_m or {})})
+
+
 @app.route("/api/midnight/state")
 def api_midnight_state():
     """照原站：游客 locked，登录但未确认年龄 locked_need_adult，两者都过才 unlocked"""
@@ -4541,6 +4588,15 @@ def api_admin_set_4k(uid):
     enabled = bool(d.get("can_4k"))
     KM.set_user_4k(uid, enabled)
     return jsonify({"ok": True, "can_4k": 1 if enabled else 0})
+
+
+@app.route("/api/admin/users/<int:uid>/set-adult-source", methods=["POST"])
+@_admin_required
+def api_admin_set_adult_source(uid):
+    d = request.get_json(silent=True) or {}
+    enabled = bool(d.get("can_adult_source"))
+    KM.set_user_adult_source(uid, enabled)
+    return jsonify({"ok": True, "can_adult_source": 1 if enabled else 0})
 
 
 @app.route("/api/admin/users/<int:uid>", methods=["DELETE"])

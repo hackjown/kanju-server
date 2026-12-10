@@ -246,6 +246,112 @@ def get_adult_vod(vid):
     return items[0]
 
 
+_SRC_CAT_CACHE = {}
+
+
+def get_source_categories(source_id, timeout=8):
+    """获取指定 MacCMS 采集源的真实分类列表（缓存 1 小时）"""
+    now = int(time.time())
+    hit = _SRC_CAT_CACHE.get(source_id)
+    if hit and hit["expire_at"] > now:
+        return hit["cats"]
+    src = next((s for s in list_sources(include_disabled=True) if s["id"] == int(source_id)), None)
+    if not src or not src.get("api_url"):
+        return []
+    api_url = src["api_url"].strip()
+    sep = "&" if "?" in api_url else "?"
+    try:
+        r = requests.get(f"{api_url}{sep}ac=list&pg=1", headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0"}, timeout=timeout)
+        if r.status_code == 200:
+            d = r.json()
+            cats = [
+                {"type_id": str(c.get("type_id")), "type_name": (c.get("type_name") or "").strip()}
+                for c in (d.get("class") or [])
+                if c.get("type_id") is not None and (c.get("type_name") or "").strip()
+            ]
+            _SRC_CAT_CACHE[source_id] = {"cats": cats, "expire_at": now + 3600}
+            return cats
+    except Exception:
+        pass
+    return []
+
+
+def browse_single_source(source_id, q="", type_id="", page=1, timeout=10):
+    """独立解析指定成人采集源的分页列表、分类筛选、关键词搜索及可直接播放的代理线路"""
+    src = next((s for s in list_sources(include_disabled=True) if s["id"] == int(source_id)), None)
+    if not src:
+        return {"ok": False, "error": "未找到该采集源"}
+    api_url = (src.get("api_url") or "").strip()
+    if not api_url:
+        return {"ok": False, "error": "采集源 API 地址为空"}
+    sep = "&" if "?" in api_url else "?"
+    params = [f"ac=detail", f"pg={max(1, int(page or 1))}"]
+    if (q or "").strip():
+        params.append(f"wd={urllib.parse.quote(q.strip())}")
+    elif (type_id or "").strip():
+        params.append(f"t={urllib.parse.quote(type_id.strip())}")
+    url = f"{api_url}{sep}{'&'.join(params)}"
+    try:
+        r = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0"}, timeout=timeout)
+        if r.status_code != 200:
+            return {"ok": False, "error": f"源站返回 HTTP {r.status_code}"}
+        d = r.json()
+    except Exception as e:
+        return {"ok": False, "error": f"连接采集源失败（可能源站超时或不可达）: {type(e).__name__}"}
+
+    items = []
+    for it in (d.get("list") or []):
+        play_lines_raw = parse_maccms_play_url(it.get("vod_play_url") or "", it.get("vod_play_from") or "")
+        if not play_lines_raw:
+            continue
+        lines = []
+        for pl in play_lines_raw:
+            eps = []
+            for ep in (pl.get("episodes") or []):
+                u_str = (ep.get("url") or "").strip()
+                if not u_str.startswith("http"):
+                    continue
+                is_m3u8 = ".m3u8" in u_str.lower()
+                is_mp4 = ".mp4" in u_str.lower()
+                kind = "m3u8" if is_m3u8 else ("mp4" if is_mp4 else "player")
+                proxy_u = (
+                    f"/proxy?u={urllib.parse.quote(u_str, safe='')}&format=m3u8"
+                    if is_m3u8
+                    else (f"/proxy?u={urllib.parse.quote(u_str, safe='')}" if is_mp4 else u_str)
+                )
+                eps.append({
+                    "name": ep.get("name") or "正片",
+                    "url": u_str,
+                    "proxy_url": proxy_u,
+                    "kind": kind,
+                })
+            if eps:
+                lines.append({"from": pl.get("from") or "线路", "episodes": eps})
+        if not lines:
+            continue
+        items.append({
+            "vod_id": str(it.get("vod_id") or ""),
+            "title": (it.get("vod_name") or "").strip(),
+            "poster": (it.get("vod_pic") or "").strip(),
+            "remarks": (it.get("vod_remarks") or "").strip(),
+            "type_name": (it.get("type_name") or "").strip(),
+            "year": (it.get("vod_year") or "").strip(),
+            "area": (it.get("vod_area") or "").strip(),
+            "actor": (it.get("vod_actor") or "").strip(),
+            "time": (it.get("vod_time") or "").strip(),
+            "lines": lines,
+        })
+
+    return {
+        "ok": True,
+        "source": {"id": src["id"], "name": src["name"], "is_4k": int(src.get("is_4k") or 0), "latency_ms": src.get("latency_ms", -1)},
+        "page": int(d.get("page") or page or 1),
+        "pagecount": int(d.get("pagecount") or 1),
+        "total": int(d.get("total") or len(items)),
+        "items": items,
+    }
+
+
 def _db():
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
