@@ -3652,7 +3652,7 @@ def proxy_v1(subpath):
                 q_kw = (request.args.get("q") or "").strip()
                 pg = max(1, int(request.args.get("page") or 1))
                 lim = max(1, min(40, int(request.args.get("limit") or 20)))
-                adult_cards = KC.browse_adult_sources(q=q_kw, page=pg, limit=lim, timeout=5)
+                adult_cards = KC.browse_adult_sources(q=q_kw, page=pg, limit=lim, timeout=8)
                 if adult_cards:
                     up_cards = r.get("cards") if isinstance(r.get("cards"), list) else []
                     seen_titles = {c.get("title") for c in adult_cards if isinstance(c, dict)}

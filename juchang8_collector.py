@@ -129,7 +129,7 @@ def _fetch_maccms_page(source, wd="", page=1, ids=None, timeout=5):
         raw_list = data.get("list") or []
         out = []
         for it in raw_list:
-            play_lines = parse_play_url(it.get("vod_play_from") or "", it.get("vod_play_url") or "")
+            play_lines = parse_maccms_play_url(it.get("vod_play_url") or "", it.get("vod_play_from") or "")
             if not play_lines:
                 continue
             out.append({
