@@ -1219,6 +1219,10 @@
         <input type="checkbox" id="modal-source-4k" style="width: 16px; height: 16px; accent-color: var(--primary);">
         <label for="modal-source-4k" style="font-size: 13px; font-weight: 600; cursor: pointer;">标记为 4K / 蓝光超清专线 (优先向播放器推荐)</label>
       </div>
+      <div class="form-group" style="display: flex; align-items: center; gap: 10px; margin-top: 6px;">
+        <input type="checkbox" id="modal-source-adult" style="width: 16px; height: 16px; accent-color: #ec4899;">
+        <label for="modal-source-adult" style="font-size: 13px; font-weight: 600; cursor: pointer; color: #f472b6;">🔞 划分为「午夜剧场」专属成人源（与普通片库严格隔离）</label>
+      </div>
       <div class="form-group">
         <label class="form-label">调度权重 (0-100，越高越优先)</label>
         <input type="number" id="modal-source-weight" class="form-input" value="80">
@@ -2193,9 +2197,10 @@
           const latHtml = s.latency_ms > 0
             ? `<strong style="color: ${s.latency_ms < 300 ? 'var(--green)' : '#f59e0b'};">${s.latency_ms} ms</strong>`
             : '<span style="color: var(--text-muted);">未测速</span>';
-          const qualityHtml = s.is_4k
+          const qualityHtml = (s.is_4k
             ? '<span style="color: #f59e0b; font-weight: 700; background: rgba(103,232,249,0.15); padding: 2px 6px; border-radius: 4px;">★ 4K/蓝光</span>'
-            : '<span style="color: var(--text-muted); background: rgba(255,255,255,0.06); padding: 2px 6px; border-radius: 4px;">1080P超清</span>';
+            : '<span style="color: var(--text-muted); background: rgba(255,255,255,0.06); padding: 2px 6px; border-radius: 4px;">1080P超清</span>')
+            + (s.is_adult ? ' <span style="color: #f472b6; font-weight: 700; background: rgba(236,72,153,0.18); padding: 2px 6px; border-radius: 4px; margin-left: 4px;">🔞 午夜剧场</span>' : '');
           const statusBadge = s.is_enabled
             ? '<span class="badge" style="background: rgba(16,185,129,0.2); color: #10b981;">启用中</span>'
             : '<span class="badge" style="background: rgba(239,68,68,0.2); color: #ef4444;">已停用</span>';
@@ -2287,6 +2292,7 @@
       const name = document.getElementById('modal-source-name').value.trim();
       const api_url = document.getElementById('modal-source-url').value.trim();
       const is_4k = document.getElementById('modal-source-4k').checked;
+      const is_adult = document.getElementById('modal-source-adult').checked;
       const weight = parseInt(document.getElementById('modal-source-weight').value || '50');
       if (!name || !api_url) return showToast('请填写源名称和API地址', 'error');
 
@@ -2294,7 +2300,7 @@
         const res = await fetch('/api/admin/collector/sources', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name, api_url, is_4k, weight })
+          body: JSON.stringify({ name, api_url, is_4k, is_adult, weight })
         });
         const d = await res.json();
         if (d.ok) {
@@ -2302,6 +2308,7 @@
           closeModal('modal-add-source');
           document.getElementById('modal-source-name').value = '';
           document.getElementById('modal-source-url').value = '';
+          document.getElementById('modal-source-adult').checked = false;
           loadCollectorSources();
         } else {
           showToast(d.error || '添加失败', 'error');

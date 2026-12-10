@@ -12,6 +12,7 @@
 import os
 import time
 import json
+import hashlib
 import sqlite3
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -124,6 +125,7 @@ def init_collector_db():
             api_url TEXT,
             api_type TEXT DEFAULT 'maccms_json',
             is_4k INTEGER DEFAULT 0,
+            is_adult INTEGER DEFAULT 0,
             is_enabled INTEGER DEFAULT 1,
             is_custom INTEGER DEFAULT 0,
             category_mapping TEXT DEFAULT '{}',
@@ -133,6 +135,10 @@ def init_collector_db():
             created_at INTEGER DEFAULT 0
         )
         """)
+        # 兼容旧表自动补齐 is_adult 字段（午夜剧场专属成人源隔离标志）
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(collector_sources)").fetchall()}
+        if "is_adult" not in cols:
+            conn.execute("ALTER TABLE collector_sources ADD COLUMN is_adult INTEGER DEFAULT 0")
         # 补齐默认源
         now = int(time.time())
         for s in DEFAULT_SOURCES:
@@ -145,28 +151,33 @@ def init_collector_db():
         conn.commit()
 
 
-def list_sources(include_disabled=True):
-    """获取所有配置的采集源列表"""
+def list_sources(include_disabled=True, adult_only=None):
+    """获取采集源列表；adult_only=False 仅普通源，adult_only=True 仅午夜剧场源，None 返回全部"""
     init_collector_db()
     with _db() as conn:
-        if include_disabled:
-            rows = conn.execute("SELECT * FROM collector_sources ORDER BY weight DESC, id ASC").fetchall()
-        else:
-            rows = conn.execute("SELECT * FROM collector_sources WHERE is_enabled=1 ORDER BY weight DESC, id ASC").fetchall()
+        conds = []
+        if not include_disabled:
+            conds.append("is_enabled=1")
+        if adult_only is True:
+            conds.append("COALESCE(is_adult,0)=1")
+        elif adult_only is False:
+            conds.append("COALESCE(is_adult,0)=0")
+        where = (" WHERE " + " AND ".join(conds)) if conds else ""
+        rows = conn.execute(f"SELECT * FROM collector_sources{where} ORDER BY weight DESC, id ASC").fetchall()
         return [dict(r) for r in rows]
 
 
-def add_source(name, api_url, is_4k=0, is_custom=1, weight=50, category_mapping="{}"):
-    """添加采集源（支持自定义 4K 或 私有频道采集）"""
+def add_source(name, api_url, is_4k=0, is_custom=1, weight=50, category_mapping="{}", is_adult=0):
+    """添加采集源（支持自定义 4K 或 午夜剧场专属成人源）"""
     init_collector_db()
     key = "src_" + hashlib.md5(f"{api_url}_{time.time()}".encode()).hexdigest()[:8]
     now = int(time.time())
     with _db() as conn:
         conn.execute("""
         INSERT INTO collector_sources 
-        (key, name, api_url, api_type, is_4k, is_enabled, is_custom, weight, category_mapping, created_at)
-        VALUES (?, ?, ?, 'maccms_json', ?, 1, ?, ?, ?, ?)
-        """, (key, name, api_url.strip(), 1 if is_4k else 0, is_custom, weight, category_mapping, now))
+        (key, name, api_url, api_type, is_4k, is_adult, is_enabled, is_custom, weight, category_mapping, created_at)
+        VALUES (?, ?, ?, 'maccms_json', ?, ?, 1, ?, ?, ?, ?)
+        """, (key, name, api_url.strip(), 1 if is_4k else 0, 1 if is_adult else 0, is_custom, weight, category_mapping, now))
         conn.commit()
     return key
 
@@ -299,9 +310,9 @@ def query_single_source(source, keyword, timeout=6):
         return []
 
 
-def search_all_sources(keyword, only_4k=False, timeout=6):
-    """并发查询所有已启用的采集源，聚合并去重结果"""
-    sources = list_sources(include_disabled=False)
+def search_all_sources(keyword, only_4k=False, timeout=6, adult_only=False):
+    """并发查询已启用的采集源（默认 adult_only=False 严格隔离午夜剧场成人源；午夜剧场传 adult_only=True）"""
+    sources = list_sources(include_disabled=False, adult_only=adult_only)
     if only_4k:
         sources = [s for s in sources if s["is_4k"] == 1]
     if not sources:
@@ -356,22 +367,22 @@ def search_all_sources(keyword, only_4k=False, timeout=6):
     return res_list
 
 
-def build_local_line_options(title, episode_index=1):
+def build_local_line_options(title, episode_index=1, adult_only=False):
     """根据片名和集数（从 1 开始），在本地启用的采集源中快速匹配出可直接播放的线路列表。
-    输出格式 100% 契合前端播放器 line_options 结构。
+    默认 adult_only=False 仅匹配普通采集源，严格与午夜剧场成人源隔离；午夜剧场传 adult_only=True。
     """
     if not title:
         return []
     
     # 查找本地是否有缓存
-    cache_key = f"local_lines:{title}:{episode_index}"
+    cache_key = f"local_lines:{'adult' if adult_only else 'normal'}:{title}:{episode_index}"
     now = int(time.time())
     if cache_key in _RESOLVE_CACHE:
         cache_item = _RESOLVE_CACHE[cache_key]
         if cache_item["expire_at"] > now:
             return cache_item["data"]
     
-    search_res = search_all_sources(title, timeout=4)
+    search_res = search_all_sources(title, timeout=4, adult_only=adult_only)
     if not search_res:
         return []
     

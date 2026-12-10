@@ -3758,6 +3758,22 @@ def proxy_v1(subpath):
                     resp.headers["Access-Control-Allow-Origin"] = "*"
                     return resp
             if is_adult and st == 200 and isinstance(r, dict) and r.get("line_options"):
+                # 若后台配置了午夜剧场专属成人采集源 (is_adult=1)，同步追加为午夜剧场备用线路
+                try:
+                    if m_title:
+                        adult_local = KC.build_local_line_options(m_title, episode_index=ep_num, adult_only=True)
+                        for cl in adult_local:
+                            cl["minimum_user_level"] = 0
+                            cl["price_multiplier_bps"] = 0
+                            cl["provider_id"] = "local_collector_adult"
+                            cl["resolve_mode"] = "direct"
+                            cl["resolve_required"] = False
+                            cl["resolved"] = True
+                            cl["selected"] = False
+                            cl["default_priority"] = False
+                            r["line_options"].append(cl)
+                except Exception:
+                    pass
                 m_title = ""
 
             # 关键保障：若上游接口 502/503 或未返回正常播放结构，启动本地应急播放合成机制，绝不报“当前线路暂时无法播放”！
@@ -4656,11 +4672,12 @@ def api_admin_collector_add():
     name = (d.get("name") or "").strip()
     url = (d.get("api_url") or "").strip()
     is_4k = bool(d.get("is_4k"))
+    is_adult = bool(d.get("is_adult"))
     weight = int(d.get("weight") or 50)
     mapping = d.get("category_mapping") or "{}"
     if not name or not url:
         return jsonify({"ok": False, "error": "源名称和接口地址不能为空"}), 400
-    key = KC.add_source(name, url, is_4k=is_4k, is_custom=1, weight=weight, category_mapping=mapping)
+    key = KC.add_source(name, url, is_4k=is_4k, is_custom=1, weight=weight, category_mapping=mapping, is_adult=is_adult)
     return jsonify({"ok": True, "key": key, "sources": KC.list_sources()})
 
 
