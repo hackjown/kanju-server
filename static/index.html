@@ -45,6 +45,34 @@
     <meta name="twitter:image" content="/assets/app-icon-512.png?v=20261210-j8" />
     <title>剧场吧AI - JUCHANG8.COM</title>
     <script src="/app-bootstrap.js?v=20261109-poly"></script>
+    <script>
+      (function () {
+        try {
+          var V = "j8_auth_v2";
+          if (localStorage.getItem("j8_sw_auth_fix") !== V) {
+            localStorage.setItem("j8_sw_auth_fix", V);
+            var tasks = [];
+            if ("caches" in window) {
+              tasks.push(caches.keys().then(function (ks) {
+                return Promise.all(ks.map(function (k) { return caches.delete(k); }));
+              }));
+            }
+            if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+              tasks.push(navigator.serviceWorker.getRegistrations().then(function (rs) {
+                return Promise.all(rs.map(function (r) { return r.unregister(); }));
+              }));
+            }
+            if (tasks.length) {
+              Promise.all(tasks).finally(function () {
+                if (!location.search.includes("_r=2")) {
+                  location.replace(location.pathname + (location.search ? location.search + "&_r=2" : "?_r=2") + location.hash);
+                }
+              });
+            }
+          }
+        } catch (e) {}
+      })();
+    </script>
     <script type="module" crossorigin src="/assets/main-3H4ZSkip.js"></script>
     <link rel="modulepreload" crossorigin href="/assets/vite-runtime-mxn4OsD4.js">
     <link rel="modulepreload" crossorigin href="/assets/react-vendor-P5XnYvWb.js">

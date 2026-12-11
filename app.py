@@ -252,7 +252,11 @@ def _after_request_cors_and_cache(resp):
 @app.route("/assets/<path:path>")
 def serve_assets(path):
     resp = send_from_directory(os.path.join(HERE, "static", "assets"), path)
-    resp.headers["Cache-Control"] = "no-cache, max-age=0, must-revalidate"
+    if path in ("movie-card-runtime-z-PWzGSL.js", "midnight-sources-view.js", "main-3H4ZSkip.js"):
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        resp.headers["CDN-Cache-Control"] = "no-store"
+    else:
+        resp.headers["Cache-Control"] = "no-cache, max-age=0, must-revalidate"
     return resp
 
 
