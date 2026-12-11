@@ -252,7 +252,7 @@ def _after_request_cors_and_cache(resp):
 @app.route("/assets/<path:path>")
 def serve_assets(path):
     resp = send_from_directory(os.path.join(HERE, "static", "assets"), path)
-    if path in ("movie-card-runtime-z-PWzGSL.js", "native-environment-ChodKNAD.js", "midnight-sources-view.js", "main-3H4ZSkip.js"):
+    if path in ("movie-card-runtime-z-PWzGSL.js", "native-environment-ChodKNAD.js", "react-player-frame-B0wrAwfl.js", "midnight-sources-view.js", "main-3H4ZSkip.js"):
         resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         resp.headers["CDN-Cache-Control"] = "no-store"
     else:
@@ -4557,11 +4557,65 @@ def proxy_v1(subpath):
                 else:
                     juchang8_normal_lines.append(l)
 
-            # 4. 按权限合并并赋权：
-            # - 管理员 / 指定 4K 账号：网盘 4K (4000+) -> 剧场8 4K (3000+) -> 采集 4K (2000+) -> 1080P 普通源 (1000-)
-            # - 其他普通注册用户 / 游客：仅提供最快的 1080P/高清普通源（直链优先），不提供 4K 线路
+            # 4. 按权限合并并赋权 + 实时并发测速剔除失效/卡顿源：
+            # - 管理员 / 指定 4K 账号：网盘 4K (4000+) -> 剧场8 4K (3000+) -> 采集 4K (2000+) -> 实测最快的直链 1080P (1500-) -> 需二次解析的 ticket 源 (500-)
+            # - 其他普通注册用户 / 游客：仅提供实测最快的直链 1080P/高清源，不提供 4K 线路
+            def _is_direct_playable(ln):
+                u = (ln.get("url") or "").strip()
+                return (
+                    (ln.get("resolve_mode") == "direct" or not ln.get("resolve_required"))
+                    and u.startswith("http")
+                    and ln.get("url_kind") != "resolve_ticket"
+                )
+
+            def _rank_normal_with_speed(raw_lines):
+                direct_lns = [ln for ln in raw_lines if _is_direct_playable(ln)]
+                ticket_lns = [ln for ln in raw_lines if not _is_direct_playable(ln)]
+                if direct_lns:
+                    now_ts = time.time()
+                    # 只并发探测前 6 条直链（1.5s 超时，命中 10 分钟内存缓存 0ms）
+                    to_probe = []
+                    for ln in direct_lns[:6]:
+                        u = ln.get("url") or ""
+                        hit = _LINE_SPEED_CACHE.get(u)
+                        if hit and hit[1] > now_ts:
+                            ln["_spd_ms"] = hit[0]
+                        else:
+                            to_probe.append(ln)
+                    if to_probe:
+                        with _cf.ThreadPoolExecutor(max_workers=min(len(to_probe), 6)) as _pool:
+                            futs = {_pool.submit(KC._probe_stream_ttfb, ln.get("url") or "", 1.5): ln for ln in to_probe}
+                            for fut, ln in futs.items():
+                                try:
+                                    ms = fut.result()
+                                except Exception:
+                                    ms = 99999
+                                ln["_spd_ms"] = ms
+                                if len(_LINE_SPEED_CACHE) > 2000:
+                                    _LINE_SPEED_CACHE.clear()
+                                _LINE_SPEED_CACHE[ln.get("url") or ""] = (ms, now_ts + 600)
+                    for ln in direct_lns[6:]:
+                        hit = _LINE_SPEED_CACHE.get(ln.get("url") or "")
+                        ln["_spd_ms"] = hit[0] if (hit and hit[1] > now_ts) else 50000
+                    direct_lns.sort(key=lambda x: x.get("_spd_ms", 50000))
+                    # 给最快且可达的第 1 条标上实测延迟，失效源 (>90000ms) 自动沉底到 ticket 后面
+                    alive_direct = [ln for ln in direct_lns if ln.get("_spd_ms", 50000) < 90000]
+                    dead_direct = [ln for ln in direct_lns if ln.get("_spd_ms", 50000) >= 90000]
+                    for idx_a, ln in enumerate(alive_direct):
+                        ms = ln.get("_spd_ms", 50000)
+                        if ms < 50000:
+                            base_lbl = (ln.get("label") or ln.get("display_label") or "极速线路").split(" · ")[0]
+                            tag = f"{base_lbl} · 极速 {ms}ms" if idx_a == 0 else f"{base_lbl} · {ms}ms"
+                            ln["label"] = tag
+                            ln["display_label"] = tag
+                        ln.pop("_spd_ms", None)
+                    for ln in dead_direct:
+                        ln.pop("_spd_ms", None)
+                    return alive_direct + ticket_lns + dead_direct
+                return ticket_lns
+
             ordered_lines = []
-            normal_combined = juchang8_normal_lines + collector_normal_lines
+            normal_combined = _rank_normal_with_speed(juchang8_normal_lines + collector_normal_lines)
 
             if allow_4k:
                 for i, l in enumerate(pan_lines):
@@ -4580,14 +4634,6 @@ def proxy_v1(subpath):
                     l["preference_weight"] = 1000 - i * 10
                     ordered_lines.append(l)
             else:
-                # 普通用户优先排最快直链 1080P 源（direct > parse，1080P 标签靠前）
-                def _fast_1080_rank(ln):
-                    direct = 0 if (ln.get("resolve_mode") == "direct" or not ln.get("resolve_required")) else 1
-                    lbl = ((ln.get("label") or "") + " " + (ln.get("display_label") or "")).upper()
-                    is_1080 = 0 if ("1080" in lbl or "超清" in lbl or "蓝光" in lbl or "高清" in lbl) else 1
-                    return (direct, is_1080)
-
-                normal_combined.sort(key=_fast_1080_rank)
                 for i, l in enumerate(normal_combined):
                     l["preference_weight"] = 2000 - i * 10
                     ordered_lines.append(l)
@@ -4681,6 +4727,7 @@ def proxy_v1(subpath):
 # ---- 播放解析时间预算：网盘搜索超过预算就先跳过，后台继续搜，结果进缓存，下次打开即可用 ----
 import concurrent.futures as _cf
 _PAN_POOL = _cf.ThreadPoolExecutor(max_workers=4)
+_LINE_SPEED_CACHE = {}
 _PAN_INFLIGHT = {}
 _ADULT_VARIANTS = set()
 
