@@ -3549,6 +3549,11 @@ def proxy_v1(subpath):
 
     # 午夜剧场本地成人采集源详情 / 选集 / 播放直通（col_adult_<src_id>_<vod_id>）
     if subpath.startswith("catalog/col_adult_") and request.method == "GET":
+        if not KM.user_can_adult_source(_me()):
+            resp = jsonify({"ok": False, "error": "无权限访问午夜片源，请联系管理员开通"})
+            resp.status_code = 403
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            return resp
         rest = subpath[len("catalog/"):]
         is_eps = rest.endswith("/episodes")
         vid = rest[:-len("/episodes")] if is_eps else (rest[:-len("/detail")] if rest.endswith("/detail") else rest)
@@ -3649,6 +3654,11 @@ def proxy_v1(subpath):
         if not u_mid:
             resp = jsonify({"ok": False, "error": {"code": "login_required", "message": "请先登录后观看午夜剧场（每部消耗 50 词元）"}})
             resp.status_code = 401
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+            return resp
+        if not KM.user_can_adult_source(u_mid):
+            resp = jsonify({"ok": False, "error": {"code": "forbidden", "message": "无权限访问午夜片源，请联系管理员开通"}})
+            resp.status_code = 403
             resp.headers["Access-Control-Allow-Origin"] = "*"
             return resp
         _, err_mid = KM.charge_midnight_movie(u_mid["id"], vid)
@@ -3863,24 +3873,7 @@ def proxy_v1(subpath):
     if isinstance(r, dict):
         clean_experience_ads(r)
 
-        # 午夜剧场「伦理」浏览/搜索：将后台配置的成人采集源 (is_adult=1) 结果置顶融合到 cards 列表中
-        if subpath == "browse/catalog" and request.method == "GET" and (
-            request.args.get("kind") == "adult" or request.args.get("surface") == "midnight"
-        ):
-            try:
-                q_kw = (request.args.get("q") or "").strip()
-                pg = max(1, int(request.args.get("page") or 1))
-                lim = max(1, min(40, int(request.args.get("limit") or 20)))
-                adult_cards = KC.browse_adult_sources(q=q_kw, page=pg, limit=lim, timeout=8)
-                if adult_cards:
-                    up_cards = r.get("cards") if isinstance(r.get("cards"), list) else []
-                    seen_titles = {c.get("title") for c in adult_cards if isinstance(c, dict)}
-                    merged = adult_cards + [c for c in up_cards if isinstance(c, dict) and c.get("title") not in seen_titles]
-                    r["cards"] = merged
-                    if st != 200:
-                        st = 200
-            except Exception as e:
-                print(f"[CollectorAdult] browse_adult_sources err: {e}")
+        # 午夜剧场「伦理」保持纯净，不再混入后台成人采集源（成人源统一归口至受权限控制的「片源」专属页）
 
         # 0. 首页信息流容灾与种子保障（杜绝上游 502/超时导致首页出现“首页内容暂时无法加载”）
         if subpath.startswith("feed/home"):
