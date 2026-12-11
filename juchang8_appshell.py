@@ -22,7 +22,7 @@ SERVERS = [
     {"key": "custom", "name": "自定义服务器", "desc": "输入自己的服务器地址", "url": "custom"},
 ]
 
-CONFIG_VERSION = os.environ.get("APPSHELL_CONFIG_VERSION", "2026121105")
+CONFIG_VERSION = os.environ.get("APPSHELL_CONFIG_VERSION", "2026121106")
 
 
 def _base():
@@ -36,7 +36,7 @@ def _config():
     return {
         "appName": "剧场吧AI",
         "type": "web",
-        "apiUrl": "https://juchang8.com/?appv=5",
+        "apiUrl": "https://juchang8.com/?appv=6",
         "enable": True,
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "version": CONFIG_VERSION,

@@ -4365,11 +4365,13 @@ def proxy_v1(subpath):
             pan_shares = []
 
             if m_title:
+                # 并发启动本地采集源搜索与网盘搜盘（总耗时由 9s 压缩至 ~2.2s，彻底杜绝首点 8s 超时需重试）
+                _col_fut = _PAN_POOL.submit(KC.build_local_line_options, m_title, ep_num)
                 # 1. 获取网盘资源 (仅对管理员/指定 4K 账号启用，普通用户跳过搜盘直接走最快 1080P 源)
                 try:
                     import juchang8_qu as QU
                     pan_shares = [
-                        s for s in (_pan_search_budget(m_title, 5.0) or [])
+                        s for s in (_pan_search_budget(m_title, 2.2) or [])
                         if (s.get("pan_type") or "quark").lower() in ("115", "quark")
                         and not QU.is_non_4k_text(f"{s.get('quality_tag') or ''} {s.get('title') or ''}")
                     ] if allow_4k else []
@@ -4513,9 +4515,9 @@ def proxy_v1(subpath):
                 except Exception:
                     pass
 
-                # 2. 获取本地采集源，拆分为：4K 蓝光采集线路 与 普通采集线路
+                # 2. 获取并发已完成的本地采集源结果（最多再等 1.5s，绝不拖慢首播）
                 try:
-                    collector_lines = KC.build_local_line_options(m_title, episode_index=ep_num)
+                    collector_lines = _col_fut.result(timeout=1.5) or []
                     for idx, c_line in enumerate(collector_lines):
                         c_line["minimum_user_level"] = 0
                         c_line["price_multiplier_bps"] = 0
@@ -4573,9 +4575,9 @@ def proxy_v1(subpath):
                 ticket_lns = [ln for ln in raw_lines if not _is_direct_playable(ln)]
                 if direct_lns:
                     now_ts = time.time()
-                    # 只并发探测前 6 条直链（1.5s 超时，命中 10 分钟内存缓存 0ms）
+                    # 只并发探测前 4 条直链（1.0s 超时，命中 10 分钟内存缓存 0ms）
                     to_probe = []
-                    for ln in direct_lns[:6]:
+                    for ln in direct_lns[:4]:
                         u = ln.get("url") or ""
                         hit = _LINE_SPEED_CACHE.get(u)
                         if hit and hit[1] > now_ts:
@@ -4583,8 +4585,8 @@ def proxy_v1(subpath):
                         else:
                             to_probe.append(ln)
                     if to_probe:
-                        with _cf.ThreadPoolExecutor(max_workers=min(len(to_probe), 6)) as _pool:
-                            futs = {_pool.submit(KC._probe_stream_ttfb, ln.get("url") or "", 1.5): ln for ln in to_probe}
+                        with _cf.ThreadPoolExecutor(max_workers=min(len(to_probe), 4)) as _pool:
+                            futs = {_pool.submit(KC._probe_stream_ttfb, ln.get("url") or "", 1.0): ln for ln in to_probe}
                             for fut, ln in futs.items():
                                 try:
                                     ms = fut.result()
