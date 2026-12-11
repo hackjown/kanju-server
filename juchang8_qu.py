@@ -564,7 +564,7 @@ def transfer_and_play(pan, pwd_id, cookie, passcode=""):
         fname = target.get("file_name") or "视频.mp4"
 
         want_ep = getattr(P._PICK, "ep", None)
-        if want_ep and getattr(P._PICK, "strict", False):
+        if want_ep and getattr(P._PICK, "strict", False) and not (len(eps) == 1 and int(want_ep) == 1):
             got_ep = P._episode_of(fname)
             if got_ep is not None and got_ep != want_ep:
                 return {"ok": False, "error": f"{name}分享里没有第 {want_ep} 集（只找到 {fname}）"}
