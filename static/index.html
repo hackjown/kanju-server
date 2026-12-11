@@ -50,7 +50,7 @@
         try {
           // 禁用海外 P2P Tracker (tracker.novage.com.ua)，彻底消除首播 8 秒卡顿重试
           localStorage.setItem("movie-player-p2p-sharing-v1", "0");
-          var V = "j8_auth_v9";
+          var V = "j8_auth_v10";
           if (localStorage.getItem("j8_sw_auth_fix") !== V) {
             localStorage.setItem("j8_sw_auth_fix", V);
             var tasks = [];
@@ -137,18 +137,21 @@
       }
       .j8-landscape-player {
         position: fixed !important;
-        top: 50% !important;
-        left: 50% !important;
-        width: 100dvh !important;
-        height: 100dvw !important;
         max-width: none !important;
         max-height: none !important;
-        transform: translate(-50%, -50%) rotate(90deg) !important;
+        min-width: 0 !important;
+        min-height: 0 !important;
+        transform-origin: 0 0 !important;
         z-index: 2147483647 !important;
         background: #000 !important;
         border-radius: 0 !important;
         margin: 0 !important;
         padding: 0 !important;
+      }
+      .j8-landscape-player video {
+        width: 100% !important;
+        height: 100% !important;
+        object-fit: contain !important;
       }
       @media (min-width: 1024px) {
         .art-control-j8-landscape { display: none !important; }
@@ -161,11 +164,30 @@
       (function () {
         var ICON_ROTATE = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="10" rx="2"/><path d="M16 3l2 2-2 2"/><path d="M8 21l-2-2 2-2"/></svg>';
         var ICON_EXIT = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="4" width="10" height="16" rx="2"/><path d="M3 16l2 2 2-2"/><path d="M21 8l-2-2-2 2"/></svg>';
+        function applyLandscapeRect(playerEl, on) {
+          if (!playerEl) return;
+          if (on) {
+            var vw = Math.max(window.innerWidth || 0, document.documentElement.clientWidth || 0);
+            var vh = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0);
+            playerEl.style.setProperty("top", "0px", "important");
+            playerEl.style.setProperty("left", vw + "px", "important");
+            playerEl.style.setProperty("width", vh + "px", "important");
+            playerEl.style.setProperty("height", vw + "px", "important");
+            playerEl.style.setProperty("transform", "rotate(90deg)", "important");
+          } else {
+            playerEl.style.removeProperty("top");
+            playerEl.style.removeProperty("left");
+            playerEl.style.removeProperty("width");
+            playerEl.style.removeProperty("height");
+            playerEl.style.removeProperty("transform");
+          }
+        }
         function toggleLandscape(playerEl, iconEl) {
           if (!playerEl) return;
           var on = !document.body.classList.contains("j8-force-landscape");
           document.body.classList.toggle("j8-force-landscape", on);
           playerEl.classList.toggle("j8-landscape-player", on);
+          applyLandscapeRect(playerEl, on);
           var p = playerEl.parentElement;
           while (p && p !== document.body) {
             p.classList.toggle("j8-land-anc", on);
@@ -177,6 +199,10 @@
             else if (!on && screen.orientation && screen.orientation.unlock) screen.orientation.unlock();
           } catch (e) {}
         }
+        window.addEventListener("resize", function () {
+          var lp = document.querySelector(".j8-landscape-player");
+          if (lp && document.body.classList.contains("j8-force-landscape")) applyLandscapeRect(lp, true);
+        });
         function mountToolbarLandscape() {
           if (window.innerWidth >= 1024) return;
           var players = document.querySelectorAll(".art-video-player");
