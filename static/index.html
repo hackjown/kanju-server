@@ -50,7 +50,7 @@
         try {
           // 禁用海外 P2P Tracker (tracker.novage.com.ua)，彻底消除首播 8 秒卡顿重试
           localStorage.setItem("movie-player-p2p-sharing-v1", "0");
-          var V = "j8_auth_v11";
+          var V = "j8_auth_v12";
           if (localStorage.getItem("j8_sw_auth_fix") !== V) {
             localStorage.setItem("j8_sw_auth_fix", V);
             var tasks = [];
@@ -75,7 +75,7 @@
         } catch (e) {}
       })();
     </script>
-    <script type="module" crossorigin src="/assets/main-3H4ZSkip.js"></script>
+    <script type="module" crossorigin src="/assets/main-3H4ZSkip.js?v=j8v3"></script>
     <link rel="modulepreload" crossorigin href="/assets/vite-runtime-mxn4OsD4.js">
     <link rel="modulepreload" crossorigin href="/assets/react-vendor-P5XnYvWb.js">
     <link rel="modulepreload" crossorigin href="/assets/native-environment-ChodKNAD.js">
@@ -238,6 +238,121 @@
           });
         }
         setInterval(mountToolbarLandscape, 500);
+
+        // 按住视频区域快速 2x/3x 播放（兼容 iOS / Android 触屏 + 网页端鼠标 + 横屏全屏）
+        var holdStyle = document.createElement("style");
+        holdStyle.textContent =
+          ".j8-hold-speed-pill{" +
+            "position:absolute;top:16px;left:50%;transform:translateX(-50%);z-index:120;" +
+            "display:inline-flex;align-items:center;gap:6px;padding:6px 14px;border-radius:999px;" +
+            "background:rgba(15,23,42,0.78);color:#fff;font-size:13px;font-weight:700;" +
+            "letter-spacing:0.3px;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);" +
+            "border:1px solid rgba(255,255,255,0.18);box-shadow:0 4px 16px rgba(0,0,0,0.35);" +
+            "pointer-events:none;user-select:none;-webkit-user-select:none;white-space:nowrap;" +
+            "animation:j8HoldFade 0.12s ease-out;" +
+          "}" +
+          "@keyframes j8HoldFade{from{opacity:0;transform:translate(-50%,-4px);}to{opacity:1;transform:translate(-50%,0);}}" +
+          ".art-video-player,.art-video-player video{-webkit-touch-callout:none;}";
+        document.head.appendChild(holdStyle);
+
+        var holdTimer = null;
+        var holdActive = false;
+        var holdVideo = null;
+        var holdPrevRate = 1;
+        var holdPill = null;
+        var holdStartX = 0;
+        var holdStartY = 0;
+        var suppressClickUntil = 0;
+
+        function isIgnoredHoldTarget(target) {
+          if (!target || !target.closest) return true;
+          return !!target.closest(
+            ".art-bottom,.art-controls,.art-control,.art-setting,.art-settings,.art-contextmenus," +
+            ".art-progress,.art-selector-list,button,a,input,select,textarea"
+          );
+        }
+
+        function getHoldPoint(ev) {
+          if (ev.touches && ev.touches.length) return { x: ev.touches[0].clientX, y: ev.touches[0].clientY };
+          return { x: ev.clientX || 0, y: ev.clientY || 0 };
+        }
+
+        function startHoldSpeed(playerEl, video) {
+          if (holdActive || !video || video.paused || video.ended) return;
+          holdActive = true;
+          holdVideo = video;
+          holdPrevRate = Number(video.playbackRate) || 1;
+          var targetRate = holdPrevRate >= 2 ? 3 : 2;
+          try { video.playbackRate = targetRate; } catch (e) {}
+          if (holdPill && holdPill.parentNode) holdPill.parentNode.removeChild(holdPill);
+          holdPill = document.createElement("div");
+          holdPill.className = "j8-hold-speed-pill";
+          holdPill.innerHTML =
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
+            '<path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg>' +
+            '<span>' + targetRate.toFixed(1) + '× 倍速播放中</span>';
+          playerEl.appendChild(holdPill);
+        }
+
+        function stopHoldSpeed() {
+          if (holdTimer) {
+            clearTimeout(holdTimer);
+            holdTimer = null;
+          }
+          if (holdActive) {
+            suppressClickUntil = Date.now() + 300;
+            if (holdVideo) {
+              try { holdVideo.playbackRate = holdPrevRate || 1; } catch (e) {}
+            }
+            if (holdPill && holdPill.parentNode) {
+              holdPill.parentNode.removeChild(holdPill);
+            }
+            holdPill = null;
+            holdVideo = null;
+            holdActive = false;
+          }
+        }
+
+        function onHoldDown(ev) {
+          if (ev.type === "mousedown" && ev.button !== 0) return;
+          if (ev.touches && ev.touches.length > 1) { stopHoldSpeed(); return; }
+          var playerEl = ev.target && ev.target.closest ? ev.target.closest(".art-video-player") : null;
+          if (!playerEl || isIgnoredHoldTarget(ev.target)) return;
+          var video = playerEl.querySelector("video");
+          if (!video || video.paused || video.ended) return;
+          var pt = getHoldPoint(ev);
+          holdStartX = pt.x;
+          holdStartY = pt.y;
+          if (holdTimer) clearTimeout(holdTimer);
+          holdTimer = setTimeout(function () {
+            holdTimer = null;
+            startHoldSpeed(playerEl, video);
+          }, 320);
+        }
+
+        function onHoldMove(ev) {
+          if (!holdTimer || holdActive) return;
+          var pt = getHoldPoint(ev);
+          if (Math.abs(pt.x - holdStartX) > 14 || Math.abs(pt.y - holdStartY) > 14) {
+            clearTimeout(holdTimer);
+            holdTimer = null;
+          }
+        }
+
+        document.addEventListener("touchstart", onHoldDown, { passive: true, capture: true });
+        document.addEventListener("touchmove", onHoldMove, { passive: true, capture: true });
+        document.addEventListener("touchend", stopHoldSpeed, { passive: true, capture: true });
+        document.addEventListener("touchcancel", stopHoldSpeed, { passive: true, capture: true });
+        document.addEventListener("mousedown", onHoldDown, { capture: true });
+        document.addEventListener("mousemove", onHoldMove, { passive: true, capture: true });
+        document.addEventListener("mouseup", stopHoldSpeed, { capture: true });
+        window.addEventListener("blur", stopHoldSpeed);
+        document.addEventListener("click", function (ev) {
+          if (Date.now() < suppressClickUntil) {
+            ev.preventDefault();
+            ev.stopPropagation();
+          }
+        }, true);
       })();
     </script>
   </body>

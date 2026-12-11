@@ -4516,9 +4516,9 @@ def proxy_v1(subpath):
                 except Exception:
                     pass
 
-                # 2. 获取并发已完成的本地采集源结果（最多再等 1.5s，绝不拖慢首播）
+                # 2. 获取并发已完成的本地采集源结果（最多再等 0.8s，绝不拖慢首播）
                 try:
-                    collector_lines = _col_fut.result(timeout=1.5) or []
+                    collector_lines = _col_fut.result(timeout=0.8) or []
                     for idx, c_line in enumerate(collector_lines):
                         c_line["minimum_user_level"] = 0
                         c_line["price_multiplier_bps"] = 0
@@ -4576,9 +4576,9 @@ def proxy_v1(subpath):
                 ticket_lns = [ln for ln in raw_lines if not _is_direct_playable(ln)]
                 if direct_lns:
                     now_ts = time.time()
-                    # 只并发探测前 4 条直链（1.0s 超时，命中 10 分钟内存缓存 0ms）
+                    # 只并发探测前 3 条直链（0.8s 超时，命中 10 分钟内存缓存 0ms）
                     to_probe = []
-                    for ln in direct_lns[:4]:
+                    for ln in direct_lns[:3]:
                         u = ln.get("url") or ""
                         hit = _LINE_SPEED_CACHE.get(u)
                         if hit and hit[1] > now_ts:
@@ -4586,8 +4586,8 @@ def proxy_v1(subpath):
                         else:
                             to_probe.append(ln)
                     if to_probe:
-                        with _cf.ThreadPoolExecutor(max_workers=min(len(to_probe), 4)) as _pool:
-                            futs = {_pool.submit(KC._probe_stream_ttfb, ln.get("url") or "", 1.2, True): ln for ln in to_probe}
+                        with _cf.ThreadPoolExecutor(max_workers=min(len(to_probe), 3)) as _pool:
+                            futs = {_pool.submit(KC._probe_stream_ttfb, ln.get("url") or "", 0.8, True): ln for ln in to_probe}
                             for fut, ln in futs.items():
                                 try:
                                     ms = fut.result()
@@ -4597,7 +4597,7 @@ def proxy_v1(subpath):
                                 if len(_LINE_SPEED_CACHE) > 2000:
                                     _LINE_SPEED_CACHE.clear()
                                 _LINE_SPEED_CACHE[ln.get("url") or ""] = (ms, now_ts + 600)
-                    for ln in direct_lns[6:]:
+                    for ln in direct_lns[3:]:
                         hit = _LINE_SPEED_CACHE.get(ln.get("url") or "")
                         ln["_spd_ms"] = hit[0] if (hit and hit[1] > now_ts) else 50000
                     direct_lns.sort(key=lambda x: x.get("_spd_ms", 50000))
