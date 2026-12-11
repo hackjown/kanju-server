@@ -2084,7 +2084,7 @@ def api_native_project_jwt(action):
     d = request.get_json(silent=True) or {}
 
     if action == "captcha":
-        cid, svg, exp = KM.new_captcha()
+        cid, svg, exp = KM.create_captcha()
         resp = jsonify({"challenge_id": cid, "image_svg": svg, "expires_at": exp})
         resp.status_code = 201
         return _cors(resp)
