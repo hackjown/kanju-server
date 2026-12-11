@@ -283,21 +283,37 @@ def _titles_match_adult(base_title, cand_title, code_key, is_code):
     return len(a) >= 6 and len(b) >= 6 and overlap >= 0.72
 
 
-def _probe_stream_ttfb(url, timeout=2.5):
-    """轻量并发测速：探测 m3u8/mp4 真实首包响应时间（毫秒），不可达返回 99999"""
+def _probe_stream_ttfb(url, timeout=2.5, strict_web=False):
+    """轻量并发测速：探测 m3u8/mp4 真实首包响应时间（毫秒），严格校验 TLS/M3U8 内容与跨域头，不可达返回 99999"""
     t0 = time.time()
     try:
         r = requests.get(
             url,
-            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36"},
+            headers={
+                "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                "Origin": "https://juchang8.com",
+            },
             timeout=timeout,
             stream=True,
-            verify=False,
+            verify=True if strict_web else False,
         )
         code = r.status_code
-        r.close()
+        acao = (r.headers.get("Access-Control-Allow-Origin") or "").strip()
+        head = b""
         if 200 <= code < 400:
-            return max(1, int((time.time() - t0) * 1000))
+            for ch in r.iter_content(512):
+                if ch:
+                    head = ch[:512]
+                    break
+        r.close()
+        if not (200 <= code < 400):
+            return 99999
+        if strict_web:
+            if ".m3u8" in (url or "").lower() and b"#EXTM3U" not in head:
+                return 99999
+            if acao and acao != "*" and "juchang8.com" not in acao:
+                return 99999
+        return max(1, int((time.time() - t0) * 1000))
     except Exception:
         pass
     return 99999

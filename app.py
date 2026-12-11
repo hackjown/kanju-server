@@ -4587,7 +4587,7 @@ def proxy_v1(subpath):
                             to_probe.append(ln)
                     if to_probe:
                         with _cf.ThreadPoolExecutor(max_workers=min(len(to_probe), 4)) as _pool:
-                            futs = {_pool.submit(KC._probe_stream_ttfb, ln.get("url") or "", 1.0): ln for ln in to_probe}
+                            futs = {_pool.submit(KC._probe_stream_ttfb, ln.get("url") or "", 1.2, True): ln for ln in to_probe}
                             for fut, ln in futs.items():
                                 try:
                                     ms = fut.result()
