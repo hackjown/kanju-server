@@ -48,7 +48,7 @@
     <script>
       (function () {
         try {
-          var V = "j8_auth_v4";
+          var V = "j8_auth_v5";
           if (localStorage.getItem("j8_sw_auth_fix") !== V) {
             localStorage.setItem("j8_sw_auth_fix", V);
             var tasks = [];
@@ -111,6 +111,29 @@
         margin: 0 !important;
         padding: 0 !important;
         opacity: 0 !important;
+      }
+      /* 移动端一键 90° 横屏播放模式（无视手机竖排方向锁定，保留全部播放器控制栏） */
+      body.j8-force-landscape {
+        overflow: hidden !important;
+        background: #000 !important;
+      }
+      .j8-landscape-player {
+        position: fixed !important;
+        top: 50% !important;
+        left: 50% !important;
+        width: 100dvh !important;
+        height: 100dvw !important;
+        max-width: none !important;
+        max-height: none !important;
+        transform: translate(-50%, -50%) rotate(90deg) !important;
+        z-index: 2147483640 !important;
+        background: #000 !important;
+        border-radius: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+      }
+      @media (min-width: 1024px) {
+        .art-control-j8-landscape { display: none !important; }
       }
     </style>
   </head>
