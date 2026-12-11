@@ -48,7 +48,9 @@
     <script>
       (function () {
         try {
-          var V = "j8_auth_v8";
+          // 禁用海外 P2P Tracker (tracker.novage.com.ua)，彻底消除首播 8 秒卡顿重试
+          localStorage.setItem("movie-player-p2p-sharing-v1", "0");
+          var V = "j8_auth_v9";
           if (localStorage.getItem("j8_sw_auth_fix") !== V) {
             localStorage.setItem("j8_sw_auth_fix", V);
             var tasks = [];
@@ -112,10 +114,17 @@
         padding: 0 !important;
         opacity: 0 !important;
       }
-      /* 移动端一键 90° 全屏横屏模式（解除祖先容器 transform/contain/overflow 限制，真正铺满整屏） */
+      /* 移动端一键 90° 真全屏横屏模式（隐藏所有非播放器元素，100% 纯黑铺满整屏无遮挡） */
       body.j8-force-landscape {
         overflow: hidden !important;
         background: #000 !important;
+      }
+      body.j8-force-landscape * {
+        visibility: hidden !important;
+      }
+      body.j8-force-landscape .j8-landscape-player,
+      body.j8-force-landscape .j8-landscape-player * {
+        visibility: visible !important;
       }
       .j8-land-anc {
         transform: none !important;
@@ -135,7 +144,7 @@
         max-width: none !important;
         max-height: none !important;
         transform: translate(-50%, -50%) rotate(90deg) !important;
-        z-index: 2147483640 !important;
+        z-index: 2147483647 !important;
         background: #000 !important;
         border-radius: 0 !important;
         margin: 0 !important;
@@ -150,7 +159,9 @@
     <div id="root"></div>
     <script>
       (function () {
-        function toggleLandscape(playerEl, labelEl) {
+        var ICON_ROTATE = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="10" rx="2"/><path d="M16 3l2 2-2 2"/><path d="M8 21l-2-2 2-2"/></svg>';
+        var ICON_EXIT = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="4" width="10" height="16" rx="2"/><path d="M3 16l2 2 2-2"/><path d="M21 8l-2-2-2 2"/></svg>';
+        function toggleLandscape(playerEl, iconEl) {
           if (!playerEl) return;
           var on = !document.body.classList.contains("j8-force-landscape");
           document.body.classList.toggle("j8-force-landscape", on);
@@ -160,7 +171,7 @@
             p.classList.toggle("j8-land-anc", on);
             p = p.parentElement;
           }
-          if (labelEl) labelEl.textContent = on ? "↺ 竖屏" : "↻ 横屏";
+          if (iconEl) iconEl.innerHTML = on ? ICON_EXIT : ICON_ROTATE;
           try {
             if (on && screen.orientation && screen.orientation.lock) screen.orientation.lock("landscape").catch(function () {});
             else if (!on && screen.orientation && screen.orientation.unlock) screen.orientation.unlock();
@@ -176,20 +187,17 @@
           players.forEach(function (playerEl) {
             var rightBar = playerEl.querySelector(".art-controls-right");
             if (!rightBar || rightBar.querySelector(".j8-toolbar-land")) return;
-            // 若旧版 JS 已插入重复按钮先隐藏，统一由这里放到 设置/悬浮/全屏 的最后面
             rightBar.querySelectorAll(".art-control-j8-landscape").forEach(function (x) { x.style.display = "none"; });
             var ctrl = document.createElement("div");
             ctrl.className = "art-control j8-toolbar-land";
             ctrl.setAttribute("aria-label", "横屏全屏");
-            ctrl.style.cssText = "display:inline-flex;align-items:center;justify-content:center;padding:0 6px;cursor:pointer;";
-            var span = document.createElement("span");
-            span.textContent = document.body.classList.contains("j8-force-landscape") ? "↺ 竖屏" : "↻ 横屏";
-            span.style.cssText = "display:inline-flex;align-items:center;font-size:11px;font-weight:700;padding:2px 7px;border-radius:6px;background:rgba(52,211,153,0.22);color:#34d399;border:1px solid rgba(52,211,153,0.5);line-height:1.3;white-space:nowrap;";
-            ctrl.appendChild(span);
+            ctrl.setAttribute("data-balloon", "横屏全屏");
+            ctrl.style.cssText = "display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;color:rgba(255,255,255,0.92);cursor:pointer;opacity:0.9;";
+            ctrl.innerHTML = document.body.classList.contains("j8-force-landscape") ? ICON_EXIT : ICON_ROTATE;
             ctrl.addEventListener("click", function (ev) {
               ev.preventDefault();
               ev.stopPropagation();
-              toggleLandscape(playerEl, span);
+              toggleLandscape(playerEl, ctrl);
             });
             rightBar.appendChild(ctrl);
           });
