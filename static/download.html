@@ -1,45 +1,158 @@
 <!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>下载客户端 · 剧场8 - JUCHANG8.COM</title>
-<style>
-body{margin:0;background:#0d0f14;color:#e9e6df;font:14px/1.7 system-ui,"Noto Sans SC",sans-serif}
-.wrap{max-width:860px;margin:0 auto;padding:48px 20px}
-h1{font-size:26px;margin:0 0 6px} h1 b{color:#e8b44a}
-.sub{color:#8b8579;margin-bottom:30px}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
-.c{background:#171a21;border:1px solid #252a34;border-radius:12px;padding:22px}
-.c h3{margin:0 0 8px;font-size:16px}
-.c p{color:#8b8579;font-size:13px;min-height:44px}
-.btn{display:inline-block;background:#e8b44a;color:#1a1200;font-weight:700;padding:9px 18px;border-radius:8px;text-decoration:none;cursor:pointer;border:0}
-.btn.dis{background:#2a2f3a;color:#8b8579;cursor:default}
-a.back{color:#e8b44a;text-decoration:none}
-.note{margin-top:26px;color:#5d5a52;font-size:12px}
-</style></head><body><div class="wrap">
-<a class="back" href="/">← 返回首页</a>
-<h1>剧场<b>8</b> 客户端下载</h1>
-<div class="sub">永久域名 <b style="color:#e8b44a">juchang8.com</b>，收藏防走失。网页版功能与客户端同步：收藏、历史、片单、词元都跟随账号。</div>
-<div class="cards">
-  <div class="c">
-    <h3>🤖 Android 安卓客户端 (双服务器版)</h3>
-    <p>剧场吧AI 官方原生容器 · 支持在自建服务器与官方服务器之间一键自由切换，内置双向 NativeBridge 与硬件视频解码。</p>
-    <a class="btn" href="/static/downloads/KanjuAI-0.1.28-CustomServer.apk" download>立即下载 APK (4.7MB)</a>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>客户端下载 · 剧场8 - JUCHANG8.COM</title>
+  <link rel="icon" type="image/png" href="/assets/app-icon-192.png?v=20261210-j8"/>
+  <style>
+    :root {
+      --bg: #080d0b;
+      --surface: rgba(16, 26, 22, 0.88);
+      --border: rgba(52, 211, 153, 0.22);
+      --text: #eef5f1;
+      --muted: #93a89e;
+      --accent: #34d399;
+      --accent-dark: #06281c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(900px 480px at 15% -10%, rgba(16, 185, 129, 0.18), transparent 60%),
+        radial-gradient(700px 420px at 90% 10%, rgba(52, 211, 153, 0.10), transparent 55%),
+        var(--bg);
+      color: var(--text);
+      font: 14px/1.65 system-ui, -apple-system, "PingFang SC", "Noto Sans SC", sans-serif;
+    }
+    .wrap { max-width: 980px; margin: 0 auto; padding: 40px 20px 64px; }
+    .topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 32px; }
+    .back {
+      display: inline-flex; align-items: center; gap: 6px;
+      color: var(--accent); text-decoration: none; font-weight: 600;
+      padding: 6px 12px; border-radius: 8px; background: rgba(52, 211, 153, 0.1);
+    }
+    .back:hover { background: rgba(52, 211, 153, 0.18); }
+    .hero { display: flex; align-items: center; gap: 18px; margin-bottom: 28px; flex-wrap: wrap; }
+    .hero img {
+      width: 68px; height: 68px; border-radius: 16px;
+      box-shadow: 0 12px 30px rgba(16, 185, 129, 0.28);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+    }
+    .hero h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: 0.5px; }
+    .hero h1 b { color: var(--accent); }
+    .sub { color: var(--muted); margin: 0; font-size: 14px; }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 18px;
+    }
+    .c {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      backdrop-filter: blur(10px);
+    }
+    .c-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+    .c h3 { margin: 0; font-size: 17px; color: #fff; }
+    .tag {
+      font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
+      background: rgba(52, 211, 153, 0.16); color: var(--accent); white-space: nowrap;
+    }
+    .c p { color: var(--muted); font-size: 13px; margin: 0 0 14px; }
+    .meta {
+      font-size: 12px; color: #7e968b; margin-bottom: 16px;
+      padding: 8px 10px; border-radius: 8px; background: rgba(0, 0, 0, 0.25);
+    }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 100%; background: linear-gradient(135deg, #34d399, #10b981);
+      color: var(--accent-dark); font-weight: 800; padding: 11px 16px;
+      border-radius: 10px; text-decoration: none; cursor: pointer; border: 0;
+      transition: transform 0.15s ease, filter 0.15s ease;
+    }
+    .btn:hover { filter: brightness(1.06); transform: translateY(-1px); }
+    .guide {
+      margin-top: 28px; padding: 18px 20px; border-radius: 14px;
+      background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.08);
+      color: var(--muted); font-size: 13px;
+    }
+    .guide b { color: var(--text); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <a class="back" href="/">← 返回剧场8首页</a>
+      <span style="color:var(--muted);font-size:12px;">永久域名 <b style="color:var(--accent)">juchang8.com</b></span>
+    </div>
+
+    <div class="hero">
+      <img src="/assets/app-icon-192.png?v=20261210-j8" alt="剧场8"/>
+      <div>
+        <h1>剧场<b>8</b> 专属客户端下载</h1>
+        <p class="sub">全平台直连 <b>https://juchang8.com</b>，免选服务器，账号收藏、播放历史、4K 与午夜权限多端同步。</p>
+      </div>
+    </div>
+
+    <div class="cards">
+      <div class="c">
+        <div>
+          <div class="c-head">
+            <h3>🤖 Android 手机版</h3>
+            <span class="tag">v0.1.28</span>
+          </div>
+          <p>剧场8 安卓原生客户端，启动直连主站，内置硬件解码、原画播放、投屏与全站功能。</p>
+          <div class="meta">包名：com.juchang8.app · 大小：5.5 MB · 已签名直装</div>
+        </div>
+        <a class="btn" href="/static/downloads/Juchang8-Android.apk" download>下载 Android APK</a>
+      </div>
+
+      <div class="c">
+        <div>
+          <div class="c-head">
+            <h3>🍎 iOS / iPad 自签版</h3>
+            <span class="tag">v1.1.0</span>
+          </div>
+          <p>剧场8 iOS 原生容器，启动直连主站无选服弹窗，支持原生倍速、手势快进与 AirPlay。</p>
+          <div class="meta">Bundle ID：com.juchang8.app · 大小：5.2 MB · 支持巨魔 / 自签</div>
+        </div>
+        <a class="btn" href="/static/downloads/Juchang8-iOS.ipa" download>下载 iOS IPA</a>
+      </div>
+
+      <div class="c">
+        <div>
+          <div class="c-head">
+            <h3>📺 Android TV 电视版</h3>
+            <span class="tag">v0.2.13</span>
+          </div>
+          <p>专为电视盒子 / 海美迪等大屏设备深度优化，支持系统播放器调用、退出快速换源与真 4K 分辨率显示。</p>
+          <div class="meta">包名：com.juchang8.tv · 大小：4.7 MB · 遥控器适配</div>
+        </div>
+        <a class="btn" href="/static/downloads/Juchang8-TV.apk" download>下载 TV 版 APK</a>
+      </div>
+
+      <div class="c">
+        <div>
+          <div class="c-head">
+            <h3>🚗 新能源车机版</h3>
+            <span class="tag">Web</span>
+          </div>
+          <p>行车防黑屏 · 特斯拉 / 新能源车载浏览器专属优化，1080P 硬件直解流畅观影。</p>
+          <div class="meta">免安装 · 车载浏览器直接打开即可使用</div>
+        </div>
+        <a class="btn" href="/car">进入车机影院</a>
+      </div>
+    </div>
+
+    <div class="guide">
+      <b>iOS 自签安装说明：</b>下载 <code>Juchang8-iOS.ipa</code> 后，可通过 <b>TrollStore（巨魔商店）</b> 永久免签直装，或使用 <b>爱思助手 / AltStore / Sideloadly / 轻松签 / 全能签</b> 导入自签安装；Android 与 TV 版已内置独立包名签名，下载后直接安装即可，不与旧版冲突。
+    </div>
   </div>
-  <div class="c">
-    <h3>🍎 iOS / iPad 客户端 (多端双服)</h3>
-    <p>剧场吧AI iOS 原生容器 · 支持自建与官方节点双向热切换。可通过 TrollStore、爱思助手、AltStore 或 Sideloadly 签名直装。</p>
-    <a class="btn" href="/static/downloads/KanjuAI-1.0.26-CustomServer.ipa" download>立即下载 IPA (4.8MB)</a>
-  </div>
-  <div class="c">
-    <h3>📺 TV 大屏版</h3>
-    <p>专为 Android 电视盒子与智能电视打造，支持大屏遥控器与 4K 秒播，多源故障秒级自愈。</p>
-    <a class="btn" href="/static/downloads/Juchang8TV-0.2.13-4x.apk" download>下载 TV 版 APK (4.1MB)</a>
-  </div>
-  <div class="c">
-    <h3>🚗 极速车机版</h3>
-    <p>行车防黑屏 · 特斯拉/新能源专属 (Tesla-Netflix 方案) · 硬件直解 1080P · 零服务器压力 · 支持全系列新能源车载浏览器。</p>
-    <a class="btn" href="/car">进入车机影院</a>
-  </div>
-</div>
-<div class="note">说明：本页为复刻站的下载入口页，安装包待正式发布后替换按钮链接。</div>
-</div></body></html>
+</body>
+</html>
