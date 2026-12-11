@@ -48,7 +48,7 @@
     <script>
       (function () {
         try {
-          var V = "j8_auth_v6";
+          var V = "j8_auth_v7";
           if (localStorage.getItem("j8_sw_auth_fix") !== V) {
             localStorage.setItem("j8_sw_auth_fix", V);
             var tasks = [];
@@ -112,10 +112,19 @@
         padding: 0 !important;
         opacity: 0 !important;
       }
-      /* 移动端一键 90° 横屏播放模式（无视手机竖排方向锁定，保留全部播放器控制栏） */
+      /* 移动端一键 90° 全屏横屏模式（解除祖先容器 transform/contain/overflow 限制，真正铺满整屏） */
       body.j8-force-landscape {
         overflow: hidden !important;
         background: #000 !important;
+      }
+      .j8-land-anc {
+        transform: none !important;
+        contain: none !important;
+        filter: none !important;
+        perspective: none !important;
+        overflow: visible !important;
+        clip-path: none !important;
+        z-index: auto !important;
       }
       .j8-landscape-player {
         position: fixed !important;
@@ -132,65 +141,12 @@
         margin: 0 !important;
         padding: 0 !important;
       }
-      .j8-float-land-btn {
-        position: absolute;
-        right: 10px;
-        top: 10px;
-        z-index: 9999;
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        padding: 5px 11px;
-        border-radius: 999px;
-        background: rgba(8, 20, 16, 0.72);
-        color: #34d399;
-        border: 1px solid rgba(52, 211, 153, 0.55);
-        font-size: 12px;
-        font-weight: 700;
-        backdrop-filter: blur(6px);
-        -webkit-backdrop-filter: blur(6px);
-        cursor: pointer;
-        user-select: none;
-        -webkit-tap-highlight-color: transparent;
-      }
       @media (min-width: 1024px) {
-        .art-control-j8-landscape, .j8-float-land-btn { display: none !important; }
+        .art-control-j8-landscape { display: none !important; }
       }
     </style>
   </head>
   <body>
     <div id="root"></div>
-    <script>
-      (function () {
-        function syncLandscapeBtn() {
-          if (window.innerWidth >= 1024) return;
-          var players = document.querySelectorAll(".art-video-player");
-          if (!players.length && document.body.classList.contains("j8-force-landscape")) {
-            document.body.classList.remove("j8-force-landscape");
-          }
-          players.forEach(function (p) {
-            if (p.querySelector(".j8-float-land-btn")) return;
-            var btn = document.createElement("button");
-            btn.type = "button";
-            btn.className = "j8-float-land-btn";
-            btn.textContent = "↻ 横屏";
-            btn.addEventListener("click", function (ev) {
-              ev.preventDefault();
-              ev.stopPropagation();
-              var on = !document.body.classList.contains("j8-force-landscape");
-              document.body.classList.toggle("j8-force-landscape", on);
-              p.classList.toggle("j8-landscape-player", on);
-              btn.textContent = on ? "↺ 竖屏" : "↻ 横屏";
-              try {
-                if (on && screen.orientation && screen.orientation.lock) screen.orientation.lock("landscape").catch(function () {});
-                else if (!on && screen.orientation && screen.orientation.unlock) screen.orientation.unlock();
-              } catch (e) {}
-            });
-            p.appendChild(btn);
-          });
-        }
-        setInterval(syncLandscapeBtn, 600);
-      })();
-    </script>
   </body>
 </html>

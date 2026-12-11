@@ -4365,13 +4365,14 @@ def proxy_v1(subpath):
             pan_shares = []
 
             if m_title:
-                # 并发启动本地采集源搜索与网盘搜盘（总耗时由 9s 压缩至 ~2.2s，彻底杜绝首点 8s 超时需重试）
+                # 并发启动本地采集源搜索与网盘搜盘：TV 端保留完整 5s 搜盘预算确保 4K 网盘必命中，网页/手机端 2.5s 防 8s 超时
+                _is_tv_req = bool(request.headers.get("X-TV-Uid"))
                 _col_fut = _PAN_POOL.submit(KC.build_local_line_options, m_title, ep_num)
                 # 1. 获取网盘资源 (仅对管理员/指定 4K 账号启用，普通用户跳过搜盘直接走最快 1080P 源)
                 try:
                     import juchang8_qu as QU
                     pan_shares = [
-                        s for s in (_pan_search_budget(m_title, 2.2) or [])
+                        s for s in (_pan_search_budget(m_title, 5.0 if _is_tv_req else 2.5) or [])
                         if (s.get("pan_type") or "quark").lower() in ("115", "quark")
                         and not QU.is_non_4k_text(f"{s.get('quality_tag') or ''} {s.get('title') or ''}")
                     ] if allow_4k else []
