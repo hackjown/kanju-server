@@ -2009,6 +2009,187 @@ def _set_sid(resp, sid, days=30):
     return resp
 
 
+_NATIVE_JWT_PROTOCOL = "aimovie.native-auth.project-jwt.v1"
+_NATIVE_JWT_AUD = "aimovie-native-project-jwt-v1"
+_NATIVE_JWT_PID = "juchang8"
+
+
+def _b64url_enc(data: bytes) -> str:
+    import base64
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_dec(s: str) -> bytes:
+    import base64
+    pad = "=" * ((4 - len(s) % 4) % 4)
+    return base64.urlsafe_b64decode(s + pad)
+
+
+def _sign_native_project_jwt(user_id: str, sid: str = "", project_id: str = _NATIVE_JWT_PID) -> str:
+    now = int(time.time())
+    hdr = _b64url_enc(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
+    pay = _b64url_enc(json.dumps({
+        "iss": "aimovie",
+        "aud": _NATIVE_JWT_AUD,
+        "ver": 1,
+        "sub": user_id,
+        "pid": project_id,
+        "sid": sid,
+        "iat": now,
+        "exp": now + 30 * 86400,
+    }, separators=(",", ":")).encode("utf-8"))
+    secret = (os.environ.get("JWT_SECRET") or "juchang8-native-jwt-key-2026").encode("utf-8")
+    sig = _b64url_enc(hmac.new(secret, f"{hdr}.{pay}".encode("ascii"), hashlib.sha256).digest())
+    return f"{hdr}.{pay}.{sig}"
+
+
+def _verify_native_project_jwt(tok: str):
+    try:
+        parts = (tok or "").strip().split(".")
+        if len(parts) != 3:
+            return None
+        hdr, pay, sig = parts
+        secret = (os.environ.get("JWT_SECRET") or "juchang8-native-jwt-key-2026").encode("utf-8")
+        expect = _b64url_enc(hmac.new(secret, f"{hdr}.{pay}".encode("ascii"), hashlib.sha256).digest())
+        if not hmac.compare_digest(sig, expect):
+            return None
+        data = json.loads(_b64url_dec(pay).decode("utf-8"))
+        if data.get("iss") != "aimovie" or data.get("aud") != _NATIVE_JWT_AUD:
+            return None
+        if int(data.get("exp") or 0) < int(time.time()):
+            return None
+        return data
+    except Exception:
+        return None
+
+
+@app.route("/auth/native-project-jwt/v1/<action>", methods=["POST", "OPTIONS"])
+def api_native_project_jwt(action):
+    """原生 iOS / Android App (H5Shell / NativeBridge) 登录、注册、验证码与 WebView 会话换取接口"""
+    origin = request.headers.get("Origin")
+    def _cors(resp):
+        if origin:
+            resp.headers["Access-Control-Allow-Origin"] = origin
+            resp.headers["Access-Control-Allow-Credentials"] = "true"
+        else:
+            resp.headers["Access-Control-Allow-Origin"] = "*"
+        resp.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, Accept, Cache-Control, Sec-AI-Movie-Native-Auth"
+        resp.headers["Access-Control-Allow-Methods"] = "POST, OPTIONS"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    if request.method == "OPTIONS":
+        return _cors(Response("", status=204))
+
+    d = request.get_json(silent=True) or {}
+
+    if action == "captcha":
+        cid, svg, exp = KM.new_captcha()
+        resp = jsonify({"challenge_id": cid, "image_svg": svg, "expires_at": exp})
+        resp.status_code = 201
+        return _cors(resp)
+
+    if action == "login":
+        acc = (d.get("account") or d.get("username") or "").strip()
+        pwd = d.get("password") or ""
+        u, err = KM.verify_user(acc, pwd)
+        if err or not u:
+            return _cors(jsonify({"error": "native_project_jwt_credentials_invalid", "message": err or "账号或密码错误"})), 401
+        sid = KM.new_session(u["id"])
+        uid_str = f"usr_{u['id']}"
+        njwt = _sign_native_project_jwt(uid_str, sid=sid)
+        resp = jsonify({
+            "ok": True,
+            "authProtocol": _NATIVE_JWT_PROTOCOL,
+            "native_jwt": njwt,
+            "user_id": uid_str,
+            "project_id": _NATIVE_JWT_PID,
+            "id": uid_str,
+            "account": u["account"],
+            "display_name": u.get("nickname") or u["account"],
+            "authenticated": True,
+        })
+        _set_sid(resp, sid)
+        return _cors(resp)
+
+    if action == "register":
+        acc = (d.get("account") or d.get("username") or "").strip()
+        pwd = d.get("password") or ""
+        inv = (d.get("invite_code") or d.get("invite") or "").strip()
+        c_obj = d.get("captcha") or {}
+        cid = (c_obj.get("challenge_id") or d.get("challenge_id") or "").strip()
+        ans = (c_obj.get("answer") or d.get("captcha_answer") or "").strip()
+        if cid and not KM.verify_captcha(cid, ans):
+            return _cors(jsonify({"error": "native_project_jwt_captcha_invalid", "message": "验证码不正确或已过期"})), 400
+        if len(acc) < 3 or len(pwd) < 6:
+            return _cors(jsonify({"error": "native_project_jwt_input_invalid", "message": "账号至少 3 位，密码至少 6 位"})), 400
+        inv_create = inv
+        if inv and inv.upper() not in KM.INVITE_CODES and KP.invite_code_owner(inv):
+            inv_create = "KANJU2026"
+        u, err = KM.create_user(acc, pwd, invite_code=inv_create, nickname=acc)
+        if err or not u:
+            code = "native_project_jwt_already_registered" if (err and ("已存在" in err or "已被" in err)) else "native_project_jwt_input_invalid"
+            return _cors(jsonify({"error": code, "message": err or "注册失败"})), 400
+        if inv:
+            KP.invite_bind(u["id"], inv)
+        sid = KM.new_session(u["id"])
+        uid_str = f"usr_{u['id']}"
+        njwt = _sign_native_project_jwt(uid_str, sid=sid)
+        resp = jsonify({
+            "ok": True,
+            "authProtocol": _NATIVE_JWT_PROTOCOL,
+            "native_jwt": njwt,
+            "user_id": uid_str,
+            "project_id": _NATIVE_JWT_PID,
+            "id": uid_str,
+            "account": u["account"],
+            "display_name": u.get("nickname") or u["account"],
+            "authenticated": True,
+        })
+        resp.status_code = 201
+        _set_sid(resp, sid)
+        return _cors(resp)
+
+    if action == "guest":
+        gid = f"guest_{secrets.token_hex(6)}"
+        njwt = _sign_native_project_jwt(gid, sid="")
+        return _cors(jsonify({
+            "ok": True,
+            "authProtocol": _NATIVE_JWT_PROTOCOL,
+            "native_jwt": njwt,
+            "user_id": gid,
+            "project_id": _NATIVE_JWT_PID,
+            "authenticated": False,
+        }))
+
+    if action == "bootstrap":
+        auth_h = (request.headers.get("Authorization") or "").strip()
+        tok = auth_h[7:].strip() if auth_h.lower().startswith("bearer ") else (d.get("native_jwt") or "")
+        payload = _verify_native_project_jwt(tok)
+        if not payload:
+            return _cors(jsonify({"error": "native_project_jwt_token_invalid", "message": "原生会话凭证无效或已过期"})), 401
+        sid = payload.get("sid") or ""
+        resp = jsonify({
+            "ok": True,
+            "authProtocol": _NATIVE_JWT_PROTOCOL,
+            "status": "ready",
+            "user_id": payload["sub"],
+            "project_id": payload["pid"],
+        })
+        if sid:
+            _set_sid(resp, sid)
+        return _cors(resp)
+
+    if action == "logout":
+        KM.drop_session(_sid())
+        resp = jsonify({"ok": True, "authProtocol": _NATIVE_JWT_PROTOCOL, "authenticated": False})
+        resp.delete_cookie(COOKIE)
+        resp.delete_cookie("ai_movie_session")
+        return _cors(resp)
+
+    return _cors(jsonify({"error": "native_project_jwt_unavailable", "message": f"未知操作: {action}"})), 404
+
+
 @app.route("/api/auth/register", methods=["POST"])
 def api_register():
     d = request.get_json(silent=True) or request.form

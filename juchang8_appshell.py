@@ -34,7 +34,7 @@ def _base():
 def _config():
     # 默认直连 https://juchang8.com/，不再弹出选择服务器页面
     return {
-        "appName": "剧场8",
+        "appName": "剧场吧AI",
         "type": "web",
         "apiUrl": "https://juchang8.com/",
         "enable": True,
