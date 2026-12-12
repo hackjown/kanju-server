@@ -942,24 +942,9 @@ def h_home(conn, m):
     lim = max(1, min(8, int(m.get("section_limit") or 3)))
     per = max(1, min(20, int(m.get("cards_per_section") or 8)))
     off = _dec_cursor(m.get("cursor"), "tv-home-v1") if m.get("cursor") else 0
-    can_adult = _tv_user_can_adult(conn)
-    # 首页首屏 (off + lim <= len(secs)) 无需拉取午夜成人源，0ms 秒出推荐栏目
-    if off + lim <= len(secs):
-        adult_count = 0
-        if can_adult:
-            KC = _kc()
-            if KC:
-                try:
-                    adult_count = len(KC.list_sources(include_disabled=False, adult_only=True))
-                except Exception:
-                    adult_count = 0
-        total_all = len(secs) + adult_count
-        out = [_tv_section(s, per) for s in secs[off:off + lim]]
-    else:
-        adult_secs = _adult_tv_sections(per) if can_adult else []
-        total_all = len(secs) + len(adult_secs)
-        combined = [_tv_section(s, per) for s in secs] + adult_secs
-        out = combined[off:off + lim]
+    # TV 首页不再加载任何午夜成人源，保证客厅大屏纯净且首屏秒开；午夜片源仅通过搜索暗语 888 进入
+    total_all = len(secs)
+    out = [_tv_section(s, per) for s in secs[off:off + lim]]
     nxt = off + lim
     return {
         "type": "receiver.home_response", "request_id": m.get("request_id"),
@@ -1029,24 +1014,65 @@ def h_quick_search(conn, m):
     off = max(0, int(m.get("offset") or 0))
     page = off // lim + 1
     items, total = [], 0
-    if q:
+    # 隐蔽暗语入口：仅已开通午夜片源权限的账号在搜索框输入 888（或 "888 橙果" / "888 关键词"）时展示午夜片源
+    is_secret = (q == "888" or q.startswith("888 "))
+    if is_secret and _tv_user_can_adult(conn):
+        KC = _kc()
+        if KC:
+            sub_q = q[3:].strip()
+            srcs = KC.list_sources(include_disabled=False, adult_only=True)
+            # 若暗语后跟源名（如 "888 橙果" / "888 黄果"），精准浏览该片源
+            matched_src = next((s for s in srcs if sub_q and sub_q in (s.get("name") or "")), None) if sub_q else None
+            from concurrent.futures import ThreadPoolExecutor
+            cards = []
+            if matched_src:
+                res = KC.browse_single_source(matched_src["id"], page=page, timeout=10, _prefetch=False)
+                if res and res.get("ok"):
+                    sname = matched_src.get("name") or "午夜片源"
+                    cards = [x for x in (_adult_item_to_tv_card(matched_src["id"], sname, it) for it in (res.get("items") or [])) if x]
+                    total = int(res.get("total") or len(cards))
+            else:
+                def _load_one(s):
+                    try:
+                        r = KC.browse_single_source(s["id"], q=sub_q, page=page, timeout=6, _prefetch=False)
+                        if not r or not r.get("ok"):
+                            return [], 0
+                        sn = s.get("name") or "午夜片源"
+                        cs = [x for x in (_adult_item_to_tv_card(s["id"], sn, it) for it in (r.get("items") or [])[:max(6, lim)]) if x]
+                        return cs, int(r.get("total") or len(cs))
+                    except Exception:
+                        return [], 0
+                if srcs:
+                    with ThreadPoolExecutor(max_workers=min(6, len(srcs))) as ex:
+                        res_list = list(ex.map(_load_one, srcs))
+                    # 轮询交错合并各片源（橙果短剧/黄果短剧优先排前），让每页都能看到所有片源内容
+                    buckets = [r[0] for r in res_list if r[0]]
+                    total = sum(r[1] for r in res_list)
+                    idx_b = 0
+                    while buckets and len(cards) < lim:
+                        progressed = False
+                        for b in buckets:
+                            if idx_b < len(b):
+                                cards.append(b[idx_b])
+                                progressed = True
+                                if len(cards) >= lim:
+                                    break
+                        if not progressed:
+                            break
+                        idx_b += 1
+            items = cards[:lim]
+            has_more = bool(items) and (off + len(items) < max(total, off + len(items) + 1))
+            return {
+                "type": "receiver.quick_search_response", "request_id": m.get("request_id"),
+                "query": q, "scenario": m.get("scenario") or "general", "fields": m.get("fields") or ["all"],
+                "items": items, "offset": off, "next_offset": off + len(items) if has_more else None,
+                "total": max(total, len(items)), "has_more": has_more,
+            }
+    if q and not is_secret:
         st, d = API.get("/v1/browse/catalog?" + urllib.parse.urlencode({"q": q, "page": page, "limit": lim}))
         if st == 200 and isinstance(d, dict):
             items = [x for x in (tv_card(c) for c in d.get("cards") or d.get("items") or []) if x]
             total = int(d.get("total") or (d.get("pagination") or {}).get("total") or (off + len(items) + (lim if len(items) >= lim else 0)))
-        # 有午夜片源权限的账号在 TV 搜索时同步检索成人采集源（搜番号时置顶展示）
-        if _tv_user_can_adult(conn):
-            KC = _kc()
-            if KC:
-                try:
-                    adult_raw = KC.browse_adult_sources(q=q, page=page, limit=min(12, lim), timeout=4)
-                    adult_cards = [x for x in (tv_card(c) for c in adult_raw) if x]
-                    if adult_cards:
-                        is_code_q = bool(KC._CODE_RE.search(q))
-                        items = (adult_cards + items) if is_code_q else (items + adult_cards)
-                        total += len(adult_cards)
-                except Exception:
-                    pass
     has_more = len(items) >= lim and off + len(items) < max(total, off + len(items) + 1)
     return {
         "type": "receiver.quick_search_response", "request_id": m.get("request_id"),
