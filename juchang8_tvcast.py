@@ -1426,14 +1426,23 @@ def handle_ws(ws, base):
                                 "variety_directory_v1": True, "line_selection_mode_v1": True,
                                 "voice_transcription_v1": False}})
     last_rx = _now()
+    last_ka = _now()
     try:
         while conn.alive:
             raw = ws.receive(timeout=15)
             if raw is None:
-                if _now() - last_rx > HEARTBEAT_MS / 1000 * 4:
+                now_t = _now()
+                if now_t - last_rx > 600:
                     break
+                # 每 25 秒主动发一次轻心跳保活，防止路由器 NAT / 电视盒子休眠掐断长连接导致 TV_CAST_TIMEOUT
+                if now_t - last_ka >= 25:
+                    last_ka = now_t
+                    try:
+                        conn.send({"type": "pong", "ts": int(now_t * 1000)})
+                    except Exception:
+                        break
                 # 未配对电视：配对码过期后自动换新
-                if conn.role == "receiver" and getattr(conn, "pairing_expires", 0) and _now() > conn.pairing_expires - 5:
+                if conn.role == "receiver" and getattr(conn, "pairing_expires", 0) and now_t > conn.pairing_expires - 5:
                     d = _device_row(device_id=conn.device_id)
                     if d and not d.get("paired_user_id"):
                         conn.send(_pairing_msg(conn, d))
@@ -1441,6 +1450,7 @@ def handle_ws(ws, base):
                         conn.pairing_expires = 0
                 continue
             last_rx = _now()
+            last_ka = last_rx
             try:
                 m = json.loads(raw)
             except Exception:

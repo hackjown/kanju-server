@@ -16,6 +16,7 @@ export function MidnightSourcesView({ active, sources }) {
   const [error, setError] = o.useState("");
   const [refreshTick, setRefreshTick] = o.useState(0);
   const [jumpInput, setJumpInput] = o.useState("");
+  const [catsExpanded, setCatsExpanded] = o.useState(false);
 
   // 记住上次成功进入的成人源：下次打开「片源」直接进入已解析好的页面
   o.useEffect(() => {
@@ -113,7 +114,15 @@ export function MidnightSourcesView({ active, sources }) {
       ref: scrollRef,
       style: scrollWrapStyle,
       children: n.jsxs("div", {
-        style: { width: "100%", maxWidth: "1100px", margin: "0 auto", padding: "76px 16px 64px" },
+        style: {
+          width: "100%",
+          maxWidth: "1100px",
+          margin: "0 auto",
+          paddingTop: "calc(env(safe-area-inset-top, 0px) + 74px)",
+          paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 84px)",
+          paddingLeft: "14px",
+          paddingRight: "14px",
+        },
         children: [
           n.jsx("h2", { style: { fontSize: "20px", fontWeight: 800, color: "#fff", marginBottom: "6px" }, children: "🔞 午夜专属片源解析" }),
           n.jsx("p", { style: { fontSize: "13px", color: "var(--movie-text-muted, #9ca3af)", marginBottom: "20px" }, children: "选择一个已配置的成人采集源进入专属分类浏览、搜索与原生去广告播放（解析一次后自动缓存，下次秒开）" }),
@@ -159,49 +168,57 @@ export function MidnightSourcesView({ active, sources }) {
     ref: scrollRef,
     style: scrollWrapStyle,
     children: n.jsxs("div", {
-      style: { width: "100%", maxWidth: "1280px", margin: "0 auto", padding: "72px 16px 72px" },
+      style: {
+        width: "100%",
+        maxWidth: "1280px",
+        margin: "0 auto",
+        paddingTop: "calc(env(safe-area-inset-top, 0px) + 74px)",
+        paddingBottom: "calc(env(safe-area-inset-bottom, 0px) + 84px)",
+        paddingLeft: "14px",
+        paddingRight: "14px",
+      },
       children: [
         n.jsxs("div", {
-          style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "10px", marginBottom: "14px" },
+          style: {
+            display: "flex", alignItems: "center", gap: "8px", marginBottom: "10px",
+            overflowX: "auto", WebkitOverflowScrolling: "touch", scrollbarWidth: "none", paddingBottom: "2px",
+          },
           children: [
             n.jsx("button", {
               type: "button",
               onClick: () => { try { window.localStorage.removeItem("juchang8_last_adult_src"); } catch {} setSelectedSource(null); },
               style: {
-                padding: "7px 14px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.16)",
-                background: "rgba(255,255,255,0.06)", color: "#fff", fontSize: "13px", fontWeight: 600, cursor: "pointer",
+                flexShrink: 0, padding: "6px 11px", borderRadius: "999px", border: "1px solid rgba(255,255,255,0.16)",
+                background: "rgba(255,255,255,0.07)", color: "#e5e7eb", fontSize: "12px", fontWeight: 600, cursor: "pointer",
               },
-              children: "← 片源列表",
+              children: "← 全部片源",
             }),
             sources.map((src) => n.jsx("button", {
               type: "button",
               onClick: () => enterSource(src),
               style: {
-                padding: "7px 14px", borderRadius: "8px", fontSize: "13px", fontWeight: 700, cursor: "pointer",
+                flexShrink: 0, padding: "6px 13px", borderRadius: "999px", fontSize: "12px", fontWeight: 700, cursor: "pointer",
                 border: src.id === selectedSource.id ? "1px solid #34d399" : "1px solid rgba(255,255,255,0.12)",
-                background: src.id === selectedSource.id ? "rgba(16,185,129,0.25)" : "rgba(255,255,255,0.04)",
+                background: src.id === selectedSource.id ? "rgba(16,185,129,0.24)" : "rgba(255,255,255,0.05)",
                 color: src.id === selectedSource.id ? "#6ee7b7" : "#d1d5db",
               },
               children: src.name,
             }, src.id)),
-            total > 0 ? n.jsx("span", {
-              style: { fontSize: "12px", color: "#9ee6c7", marginLeft: "4px" },
-              children: `共 ${total.toLocaleString()} 部 · 第 ${page} / ${pageCount} 页 · 智能去广告已开启`,
-            }) : null,
             n.jsx("button", {
               type: "button",
               onClick: () => setRefreshTick((x) => x + 1),
               style: {
-                marginLeft: "auto", padding: "7px 12px", borderRadius: "8px", border: "1px solid rgba(255,255,255,0.16)",
-                background: "rgba(255,255,255,0.06)", color: "#9ee6c7", fontSize: "12px", fontWeight: 600, cursor: "pointer",
+                flexShrink: 0, marginLeft: "auto", padding: "6px 11px", borderRadius: "999px",
+                border: "1px solid rgba(255,255,255,0.14)", background: "rgba(255,255,255,0.06)",
+                color: "#9ee6c7", fontSize: "12px", fontWeight: 600, cursor: "pointer",
               },
-              children: "🔄 重新解析",
+              children: "↻ 刷新",
             }),
           ],
         }),
         n.jsxs("form", {
           onSubmit: (e) => { e.preventDefault(); setActiveCat(""); setPage(1); setRefreshTick(0); setActiveQuery(queryInput.trim()); },
-          style: { display: "flex", gap: "8px", marginBottom: "12px" },
+          style: { display: "flex", gap: "8px", marginBottom: "10px" },
           children: [
             n.jsx("input", {
               type: "text",
@@ -209,15 +226,15 @@ export function MidnightSourcesView({ active, sources }) {
               onChange: (e) => setQueryInput(e.target.value),
               placeholder: `在「${selectedSource.name}」中搜索片名、演员或番号…`,
               style: {
-                flex: 1, height: "40px", padding: "0 14px", borderRadius: "10px",
-                border: "1px solid rgba(52,211,153,0.35)", background: "rgba(0,0,0,0.35)", color: "#fff", fontSize: "14px", outline: "none",
+                flex: 1, minWidth: 0, height: "38px", padding: "0 14px", borderRadius: "10px",
+                border: "1px solid rgba(52,211,153,0.32)", background: "rgba(0,0,0,0.35)", color: "#fff", fontSize: "13px", outline: "none",
               },
             }),
             n.jsx("button", {
               type: "submit",
               style: {
-                padding: "0 20px", height: "40px", borderRadius: "10px", border: "none",
-                background: "#10b981", color: "#042116", fontSize: "14px", fontWeight: 800, cursor: "pointer",
+                flexShrink: 0, padding: "0 16px", height: "38px", borderRadius: "10px", border: "none",
+                background: "#10b981", color: "#042116", fontSize: "13px", fontWeight: 800, cursor: "pointer",
               },
               children: "搜索",
             }),
@@ -225,26 +242,55 @@ export function MidnightSourcesView({ active, sources }) {
               type: "button",
               onClick: () => { setQueryInput(""); setActiveQuery(""); setPage(1); setRefreshTick(0); },
               style: {
-                padding: "0 14px", height: "40px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.16)",
-                background: "rgba(255,255,255,0.06)", color: "#d1d5db", fontSize: "13px", cursor: "pointer",
+                flexShrink: 0, padding: "0 12px", height: "38px", borderRadius: "10px", border: "1px solid rgba(255,255,255,0.16)",
+                background: "rgba(255,255,255,0.06)", color: "#d1d5db", fontSize: "12px", cursor: "pointer",
               },
               children: "清空",
             }) : null,
           ],
         }),
-        categories.length > 0 ? n.jsx("div", {
-          style: { display: "flex", flexWrap: "wrap", gap: "8px", marginBottom: "16px" },
-          children: categories.map((c) => n.jsx("button", {
-            type: "button",
-            onClick: () => { setActiveCat(c.type_id); setActiveQuery(""); setQueryInput(""); setPage(1); setRefreshTick(0); },
-            style: {
-              padding: "5px 12px", borderRadius: "8px", fontSize: "12px", fontWeight: activeCat === c.type_id ? 700 : 500, cursor: "pointer",
-              border: activeCat === c.type_id && !activeQuery ? "1px solid #34d399" : "1px solid rgba(255,255,255,0.12)",
-              background: activeCat === c.type_id && !activeQuery ? "#10b981" : "rgba(255,255,255,0.05)",
-              color: activeCat === c.type_id && !activeQuery ? "#031b12" : "#d1d5db",
-            },
-            children: c.type_name,
-          }, c.type_id)),
+        categories.length > 0 ? n.jsxs("div", {
+          style: { marginBottom: "12px" },
+          children: [
+            n.jsxs("div", {
+              style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", marginBottom: "8px" },
+              children: [
+                n.jsx("span", {
+                  style: { fontSize: "11px", color: "#9ee6c7", opacity: 0.9, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+                  children: total > 0 ? `共 ${total.toLocaleString()} 部 · 第 ${page}/${pageCount} 页 · 智能去广告` : "智能去广告已开启",
+                }),
+                categories.length > 6 ? n.jsx("button", {
+                  type: "button",
+                  onClick: () => setCatsExpanded((v) => !v),
+                  style: {
+                    flexShrink: 0, padding: "2px 8px", borderRadius: "999px", border: "1px solid rgba(255,255,255,0.14)",
+                    background: "rgba(255,255,255,0.06)", color: "#9ee6c7", fontSize: "11px", fontWeight: 600, cursor: "pointer",
+                  },
+                  children: catsExpanded ? "收起分类 ▴" : `全部分类 (${categories.length}) ▾`,
+                }) : null,
+              ],
+            }),
+            n.jsx("div", {
+              style: catsExpanded
+                ? { display: "flex", flexWrap: "wrap", gap: "6px" }
+                : {
+                    display: "flex", flexWrap: "nowrap", gap: "6px",
+                    overflowX: "auto", WebkitOverflowScrolling: "touch", scrollbarWidth: "none", paddingBottom: "2px",
+                  },
+              children: categories.map((c) => n.jsx("button", {
+                type: "button",
+                onClick: () => { setActiveCat(c.type_id); setActiveQuery(""); setQueryInput(""); setPage(1); setRefreshTick(0); },
+                style: {
+                  flexShrink: 0, padding: "5px 11px", borderRadius: "999px", fontSize: "12px",
+                  fontWeight: activeCat === c.type_id && !activeQuery ? 700 : 500, cursor: "pointer", whiteSpace: "nowrap",
+                  border: activeCat === c.type_id && !activeQuery ? "1px solid #34d399" : "1px solid rgba(255,255,255,0.12)",
+                  background: activeCat === c.type_id && !activeQuery ? "#10b981" : "rgba(255,255,255,0.05)",
+                  color: activeCat === c.type_id && !activeQuery ? "#031b12" : "#d1d5db",
+                },
+                children: c.type_name,
+              }, c.type_id)),
+            }),
+          ],
         }) : null,
         loading ? n.jsx("div", {
           style: { padding: "48px", textAlign: "center", color: "#6ee7b7", fontSize: "14px" },
@@ -258,7 +304,7 @@ export function MidnightSourcesView({ active, sources }) {
         }) : n.jsxs(n.Fragment, {
           children: [
             n.jsx("div", {
-              style: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(168px, 1fr))", gap: "12px" },
+              style: { display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: "10px" },
               children: items.map((it) => n.jsxs("button", {
                 type: "button",
                 onClick: () => openNativePlayer(it),

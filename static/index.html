@@ -50,7 +50,7 @@
         try {
           // 禁用海外 P2P Tracker (tracker.novage.com.ua)，彻底消除首播 8 秒卡顿重试
           localStorage.setItem("movie-player-p2p-sharing-v1", "0");
-          var V = "j8_auth_v12";
+          var V = "j8_auth_v13";
           if (localStorage.getItem("j8_sw_auth_fix") !== V) {
             localStorage.setItem("j8_sw_auth_fix", V);
             var tasks = [];
@@ -352,6 +352,26 @@
             ev.preventDefault();
             ev.stopPropagation();
           }
+        }, true);
+
+        // 隐蔽午夜剧场入口：连续点击左上角 Logo / 品牌图标 3 次，或在首页长按「永久域名 juchang8.com」直达 /midnight-theater
+        var brandTapCount = 0;
+        var brandTapTimer = null;
+        document.addEventListener("click", function (ev) {
+          var t = ev.target && ev.target.closest ? ev.target.closest('img[src*="kanju-ai-lockup"],img[src*="app-icon"],img[src*="dianyingtiantang-icon"]') : null;
+          if (!t) return;
+          brandTapCount += 1;
+          clearTimeout(brandTapTimer);
+          if (brandTapCount >= 3) {
+            brandTapCount = 0;
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (location.pathname !== "/midnight-theater") {
+              location.href = "/midnight-theater";
+            }
+            return;
+          }
+          brandTapTimer = setTimeout(function () { brandTapCount = 0; }, 900);
         }, true);
       })();
     </script>
