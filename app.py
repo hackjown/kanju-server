@@ -2619,6 +2619,74 @@ def api_announcements():
     return jsonify({"ok": True, "items": items})
 
 
+@app.route("/v1/announcements/manifest")
+def api_announcements_manifest():
+    """完全由本站后台管理的站内通知清单（彻底替代 kanju.ai 上游公告）"""
+    popup_enabled = str(KP.settings_get("announcement_popup_enabled", "1")).strip() != "0"
+    version_label = (KP.settings_get("announcement_version", "JUCHANG8") or "JUCHANG8").strip()
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if not popup_enabled:
+        return jsonify({
+            "object": "site.announcement_manifest",
+            "revision": "j8-disabled",
+            "version": version_label,
+            "generated_at": now_iso,
+            "cache_ttl_seconds": 30,
+            "tabs": [{"id": "latest", "label": "最新", "item_ids": []}],
+            "items": [],
+        })
+    rows = KP.announcements_list(include_inactive=False)
+    tab_labels = {
+        "latest": "最新",
+        "app": "APP",
+        "resources": "资源线路",
+        "changes": "版本更新",
+        "guide": "使用方法",
+        "tutorial": "教程",
+    }
+    tab_buckets = {"latest": []}
+    items = []
+    rev_parts = [version_label]
+    for r in rows:
+        aid = f"j8-ann-{r['id']}"
+        title = (r.get("title") or "").strip()
+        body = (r.get("body") or "").strip()
+        if not title and not body:
+            continue
+        link_url = (r.get("link_url") or "").strip()
+        first_line = next((ln.strip() for ln in body.splitlines() if ln.strip()), "")
+        summary = (first_line[:90] + ("…" if len(first_line) > 90 else "")) if first_line else title
+        chash = hashlib.md5(f"{title}|{body}|{link_url}|{r.get('updated_at') or 0}".encode("utf-8")).hexdigest()[:12]
+        cta = {"action": "open_url", "label": "立即查看", "target": link_url} if link_url else {"action": "none"}
+        items.append({
+            "id": aid,
+            "title": title,
+            "summary": summary,
+            "body": body,
+            "content_hash": chash,
+            "cta": cta,
+        })
+        rev_parts.append(f"{aid}:{chash}")
+        tab_buckets["latest"].append(aid)
+        a_type = (r.get("type") or "").strip().lower()
+        if a_type in tab_labels and a_type != "latest":
+            tab_buckets.setdefault(a_type, []).append(aid)
+    tabs = [{"id": "latest", "label": "最新", "item_ids": tab_buckets["latest"]}]
+    for tid in ("app", "resources", "changes", "guide", "tutorial"):
+        if tab_buckets.get(tid):
+            tabs.append({"id": tid, "label": tab_labels[tid], "item_ids": tab_buckets[tid]})
+    revision = "j8-" + hashlib.md5("|".join(rev_parts).encode("utf-8")).hexdigest()[:12]
+    return jsonify({
+        "object": "site.announcement_manifest",
+        "revision": revision,
+        "version": version_label,
+        "generated_at": now_iso,
+        "cache_ttl_seconds": 30,
+        "tabs": tabs,
+        "items": items,
+    })
+
+
 @app.route("/api/sidebar")
 def api_sidebar_public():
     items = KP.sidebar_list(include_inactive=False)
@@ -5104,11 +5172,18 @@ def api_admin_delete_invite(code):
 @_admin_required
 def api_admin_announcements():
     if request.method == "GET":
-        return jsonify({"ok": True, "announcements": KP.announcements_list(include_inactive=True)})
+        popup_enabled = str(KP.settings_get("announcement_popup_enabled", "1")).strip() != "0"
+        version_label = (KP.settings_get("announcement_version", "JUCHANG8") or "JUCHANG8").strip()
+        return jsonify({
+            "ok": True,
+            "popup_enabled": popup_enabled,
+            "version": version_label,
+            "announcements": KP.announcements_list(include_inactive=True),
+        })
     d = request.get_json(silent=True) or {}
     title = (d.get("title") or "").strip()
     body = (d.get("body") or d.get("content") or "").strip()
-    a_type = (d.get("type") or "popup").strip()
+    a_type = (d.get("type") or "latest").strip()
     link_url = (d.get("link_url") or d.get("target_url") or "").strip()
     sort_order = int(d.get("sort_order") or 0)
     is_active = int(d.get("is_active", 1))
@@ -5116,6 +5191,21 @@ def api_admin_announcements():
         return jsonify({"ok": False, "error": "标题和内容不能为空"}), 400
     item = KP.announcements_create(title, body, a_type=a_type, link_url=link_url, is_active=is_active, sort_order=sort_order)
     return jsonify({"ok": True, "item": item, "announcements": KP.announcements_list(include_inactive=True)})
+
+
+@app.route("/api/admin/announcements/config", methods=["POST"])
+@_admin_required
+def api_admin_announcements_config():
+    d = request.get_json(silent=True) or {}
+    if "popup_enabled" in d:
+        KP.settings_set("announcement_popup_enabled", "1" if d.get("popup_enabled") else "0")
+    if "version" in d and str(d.get("version") or "").strip():
+        KP.settings_set("announcement_version", str(d.get("version")).strip()[:32])
+    return jsonify({
+        "ok": True,
+        "popup_enabled": str(KP.settings_get("announcement_popup_enabled", "1")).strip() != "0",
+        "version": (KP.settings_get("announcement_version", "JUCHANG8") or "JUCHANG8").strip(),
+    })
 
 
 @app.route("/api/admin/announcements/<int:aid>/update", methods=["POST", "PUT"])

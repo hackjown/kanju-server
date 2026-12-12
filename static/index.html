@@ -50,9 +50,10 @@
         try {
           // 禁用海外 P2P Tracker (tracker.novage.com.ua)，彻底消除首播 8 秒卡顿重试
           localStorage.setItem("movie-player-p2p-sharing-v1", "0");
-          var V = "j8_auth_v14";
+          var V = "j8_auth_v15";
           if (localStorage.getItem("j8_sw_auth_fix") !== V) {
             localStorage.setItem("j8_sw_auth_fix", V);
+            try { localStorage.removeItem("movie-search:announcement-manifest:v2"); } catch (e) {}
             var tasks = [];
             if ("caches" in window) {
               tasks.push(caches.keys().then(function (ks) {
@@ -484,6 +485,15 @@
         document.addEventListener("mousedown", onLsScrubStart, { capture: true });
         document.addEventListener("mousemove", onLsScrubMove, { capture: true });
         document.addEventListener("mouseup", onLsScrubEnd, { capture: true });
+
+        // 所有站内 /download 链接统一整页跳转到本站定制版客户端下载页 (static/download.html)，避免 React 路由渲染旧版下载页
+        document.addEventListener("click", function (ev) {
+          var a = ev.target && ev.target.closest ? ev.target.closest('a[href="/download"]') : null;
+          if (!a) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          location.href = "/download";
+        }, true);
 
         // 隐蔽午夜剧场入口：连续点击左上角 Logo / 品牌图标 3 次，或在首页长按「永久域名 juchang8.com」直达 /midnight-theater
         var brandTapCount = 0;

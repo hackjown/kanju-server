@@ -421,10 +421,19 @@
             <div>
               <div class="panel-title">📢 全站公告与弹窗提醒管理</div>
               <div style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
-                动态管理前台展示的公告内容，支持弹窗强提醒、全站顶部横幅、侧边栏公告卡片及滚动跑马灯。
+                完全接管前台「站内通知」弹窗与左侧栏「公告」，可随时一键关闭弹窗或新增/编辑/停用任意公告（30 秒内全站生效）。
               </div>
             </div>
-            <button onclick="openAddAnnouncementModal()" class="btn btn-primary btn-sm">➕ 新增公告</button>
+            <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+              <label style="display:inline-flex; align-items:center; gap:8px; cursor:pointer; font-size:13px; font-weight:600;">
+                <span>全站公告总开关</span>
+                <span class="switch">
+                  <input type="checkbox" id="announce-global-toggle" checked onchange="toggleAnnouncementGlobal(this.checked)">
+                  <span class="slider"></span>
+                </span>
+              </label>
+              <button onclick="openAddAnnouncementModal()" class="btn btn-primary btn-sm">➕ 新增公告</button>
+            </div>
           </div>
 
           <div class="table-container">
@@ -991,12 +1000,14 @@
         <input type="text" id="modal-announce-title" class="form-input" placeholder="例如：剧场8 官方永久域名公布" required>
       </div>
       <div class="form-group">
-        <label class="form-label">展示类型</label>
+        <label class="form-label">公告分类标签</label>
         <select id="modal-announce-type" class="form-input">
-          <option value="modal">全站弹窗提醒 (首次访问强提醒)</option>
-          <option value="banner">顶部固定横幅 (全站置顶公告条)</option>
-          <option value="sidebar">侧边栏通知卡片 (抽屉内展示)</option>
-          <option value="marquee">滚动跑马灯公告</option>
+          <option value="latest">最新（默认站内通知）</option>
+          <option value="app">APP（客户端下载/更新）</option>
+          <option value="resources">资源线路（4K/线路说明）</option>
+          <option value="changes">版本更新（功能日志）</option>
+          <option value="guide">使用方法（操作指南）</option>
+          <option value="tutorial">教程（安装/投屏教程）</option>
         </select>
       </div>
       <div class="form-group">
@@ -1685,6 +1696,24 @@
     // ==========================================
     let allAnnouncements = [];
 
+    async function toggleAnnouncementGlobal(enabled) {
+      try {
+        const res = await fetch('/api/admin/announcements/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ popup_enabled: !!enabled })
+        });
+        const d = await res.json();
+        if (d.ok) {
+          showToast(d.popup_enabled ? '已开启全站公告弹窗' : '已关闭全站公告（新老用户均不再弹窗）');
+        } else {
+          showToast(d.error || '设置失败', 'error');
+        }
+      } catch (e) {
+        showToast('请求失败: ' + e.message, 'error');
+      }
+    }
+
     async function loadAnnouncements() {
       const tbody = document.getElementById('announcements-table-body');
       tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; color:var(--text-muted); padding:30px;">正在加载公告列表...</td></tr>';
@@ -1692,27 +1721,38 @@
         const res = await fetch('/api/admin/announcements');
         const d = await res.json();
         if (!d.ok) throw new Error(d.error || '获取失败');
+        const gToggle = document.getElementById('announce-global-toggle');
+        if (gToggle && typeof d.popup_enabled === 'boolean') gToggle.checked = d.popup_enabled;
         allAnnouncements = d.announcements || [];
         if (allAnnouncements.length === 0) {
           tbody.innerHTML = '<tr><td colspan="9" style="text-align:center; color:var(--text-muted); padding:30px;">暂无公告，点击右上角【新增公告】创建</td></tr>';
           return;
         }
         const typeMap = {
-          modal: '<span class="tag tag-admin">弹窗提醒</span>',
+          latest: '<span class="tag tag-admin">最新</span>',
+          app: '<span class="tag tag-user">APP</span>',
+          resources: '<span class="tag tag-purple">资源线路</span>',
+          changes: '<span class="tag tag-amber">版本更新</span>',
+          guide: '<span class="tag tag-gray">使用方法</span>',
+          tutorial: '<span class="tag tag-gray">教程</span>',
+          modal: '<span class="tag tag-admin">最新</span>',
+          popup: '<span class="tag tag-admin">最新</span>',
           banner: '<span class="tag tag-user">顶部横幅</span>',
           sidebar: '<span class="tag tag-purple">侧栏卡片</span>',
           marquee: '<span class="tag tag-amber">滚动跑马灯</span>'
         };
         tbody.innerHTML = allAnnouncements.map(a => {
-          const contentSnippet = (a.content || '').replace(/<[^>]+>/g, '').slice(0, 36);
-          const linkHtml = a.target_url ? `<a href="${a.target_url}" target="_blank" style="color:var(--cyan); text-decoration:none;">${a.target_url.slice(0, 24)}...</a>` : '<span style="color:var(--text-muted);">-</span>';
+          const rawBody = a.body || a.content || '';
+          const rawUrl = a.link_url || a.target_url || '';
+          const contentSnippet = rawBody.replace(/<[^>]+>/g, '').slice(0, 36);
+          const linkHtml = rawUrl ? `<a href="${escapeHtml(rawUrl)}" target="_blank" style="color:var(--cyan); text-decoration:none;">${escapeHtml(rawUrl.slice(0, 28))}</a>` : '<span style="color:var(--text-muted);">-</span>';
           const timeStr = a.created_at ? new Date(a.created_at * 1000).toLocaleString() : '-';
           return `
             <tr>
               <td><span style="font-family:monospace; color:var(--text-muted);">${a.id}</span></td>
               <td><strong>${escapeHtml(a.title)}</strong></td>
               <td>${typeMap[a.type] || a.type}</td>
-              <td style="color:var(--text-muted); max-width:260px;" title="${escapeHtml(a.content || '')}">${escapeHtml(contentSnippet)}</td>
+              <td style="color:var(--text-muted); max-width:260px;" title="${escapeHtml(rawBody)}">${escapeHtml(contentSnippet)}</td>
               <td>${linkHtml}</td>
               <td><span class="tag tag-gray">${a.sort_order ?? 100}</span></td>
               <td>
@@ -1740,10 +1780,10 @@
       document.getElementById('modal-announcement-title').innerText = '📢 新增全站公告';
       document.getElementById('modal-announce-id').value = '';
       document.getElementById('modal-announce-title').value = '';
-      document.getElementById('modal-announce-type').value = 'modal';
+      document.getElementById('modal-announce-type').value = 'latest';
       document.getElementById('modal-announce-content').value = '';
       document.getElementById('modal-announce-url').value = '';
-      document.getElementById('modal-announce-sort').value = '100';
+      document.getElementById('modal-announce-sort').value = '0';
       document.getElementById('modal-announce-active').checked = true;
       openModal('modal-announcement');
     }
@@ -1754,10 +1794,11 @@
       document.getElementById('modal-announcement-title').innerText = '✏️ 编辑全站公告';
       document.getElementById('modal-announce-id').value = a.id;
       document.getElementById('modal-announce-title').value = a.title || '';
-      document.getElementById('modal-announce-type').value = a.type || 'modal';
-      document.getElementById('modal-announce-content').value = a.content || '';
-      document.getElementById('modal-announce-url').value = a.target_url || '';
-      document.getElementById('modal-announce-sort').value = a.sort_order ?? 100;
+      const validTypes = ['latest','app','resources','changes','guide','tutorial'];
+      document.getElementById('modal-announce-type').value = validTypes.includes(a.type) ? a.type : 'latest';
+      document.getElementById('modal-announce-content').value = a.body || a.content || '';
+      document.getElementById('modal-announce-url').value = a.link_url || a.target_url || '';
+      document.getElementById('modal-announce-sort').value = a.sort_order ?? 0;
       document.getElementById('modal-announce-active').checked = !!a.is_active;
       openModal('modal-announcement');
     }
