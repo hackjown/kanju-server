@@ -157,6 +157,19 @@
         height: 100% !important;
         object-fit: contain !important;
       }
+      .j8-landscape-player .art-bottom {
+        padding-left: max(24px, env(safe-area-inset-top, 24px)) !important;
+        padding-right: max(24px, env(safe-area-inset-bottom, 24px)) !important;
+        padding-bottom: max(10px, env(safe-area-inset-left, 10px)) !important;
+      }
+      .j8-landscape-player .art-progress {
+        touch-action: none !important;
+        padding-top: 10px !important;
+        padding-bottom: 10px !important;
+      }
+      .j8-landscape-player .art-progress-indicator {
+        touch-action: none !important;
+      }
       @media (min-width: 1024px) {
         .art-control-j8-landscape { display: none !important; }
       }
@@ -353,6 +366,124 @@
             ev.stopPropagation();
           }
         }, true);
+
+        // 横屏模式进度条精准拖拽/点击修复：
+        // CSS rotate(90deg) 横屏时，ArtPlayer 原生进度条仍按 clientX 计算，导致进度条在最前面(0%)时无法向后拉取；
+        // 这里按实际渲染方向（旋转时用 clientY 映射 rect.top..rect.bottom，原生横屏用 clientX）接管拖拽与点击。
+        var lsScrub = null;
+        var lsPill = null;
+        var lsLastSeekTs = 0;
+
+        function fmtTime(sec) {
+          sec = Math.max(0, Math.floor(Number(sec) || 0));
+          var h = Math.floor(sec / 3600);
+          var m = Math.floor((sec % 3600) / 60);
+          var s = sec % 60;
+          var mm = (m < 10 ? "0" : "") + m;
+          var ss = (s < 10 ? "0" : "") + s;
+          return h > 0 ? (h + ":" + mm + ":" + ss) : (mm + ":" + ss);
+        }
+
+        function calcLandscapePct(barEl, pt) {
+          var rc = barEl.getBoundingClientRect();
+          if (rc.height > rc.width) {
+            return Math.max(0, Math.min(1, (pt.y - rc.top) / Math.max(1, rc.height)));
+          }
+          return Math.max(0, Math.min(1, (pt.x - rc.left) / Math.max(1, rc.width)));
+        }
+
+        function updateLsScrubUI(st, pct, commitSeek) {
+          var pctStr = (pct * 100).toFixed(3) + "%";
+          if (st.played) st.played.style.width = pctStr;
+          if (st.indicator) st.indicator.style.left = pctStr;
+          var dur = Number(st.video && st.video.duration) || 0;
+          if (dur > 0 && isFinite(dur)) {
+            var target = pct * dur;
+            if (!lsPill) {
+              lsPill = document.createElement("div");
+              lsPill.className = "j8-hold-speed-pill";
+              st.playerEl.appendChild(lsPill);
+            }
+            lsPill.textContent = fmtTime(target) + " / " + fmtTime(dur);
+            var now = Date.now();
+            if (commitSeek || now - lsLastSeekTs >= 80) {
+              lsLastSeekTs = now;
+              try { st.video.currentTime = target; } catch (e) {}
+            }
+          }
+        }
+
+        function findLandscapeProgressHit(ev) {
+          if (!document.body.classList.contains("j8-force-landscape")) return null;
+          var playerEl = document.querySelector(".j8-landscape-player");
+          if (!playerEl) return null;
+          var barEl = playerEl.querySelector(".art-control-progress-inner") || playerEl.querySelector(".art-progress");
+          var video = playerEl.querySelector("video");
+          if (!barEl || !video) return null;
+          var t = ev.target;
+          var directHit = !!(t && t.closest && t.closest(".art-progress,.art-control-progress,.art-progress-indicator"));
+          if (!directHit && t && t.closest && t.closest(".art-controls,.art-control,.art-setting,.art-settings,button")) {
+            return null;
+          }
+          var pt = getHoldPoint(ev);
+          if (!directHit) {
+            var rc = barEl.getBoundingClientRect();
+            // 扩大进度条两端与两侧触控热区，防止进度条在 0% 最前面时点不到圆点
+            var pad = 22;
+            if (pt.x < rc.left - pad || pt.x > rc.right + pad || pt.y < rc.top - pad || pt.y > rc.bottom + pad) {
+              return null;
+            }
+          }
+          return {
+            playerEl: playerEl,
+            barEl: barEl,
+            video: video,
+            played: playerEl.querySelector(".art-progress-played"),
+            indicator: playerEl.querySelector(".art-progress-indicator"),
+            pct: calcLandscapePct(barEl, pt),
+          };
+        }
+
+        function onLsScrubStart(ev) {
+          if (ev.type === "mousedown" && ev.button !== 0) return;
+          if (ev.touches && ev.touches.length > 1) return;
+          var hit = findLandscapeProgressHit(ev);
+          if (!hit) return;
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          stopHoldSpeed();
+          lsScrub = hit;
+          lsLastSeekTs = 0;
+          updateLsScrubUI(lsScrub, hit.pct, true);
+        }
+
+        function onLsScrubMove(ev) {
+          if (!lsScrub) return;
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          var pt = getHoldPoint(ev);
+          lsScrub.pct = calcLandscapePct(lsScrub.barEl, pt);
+          updateLsScrubUI(lsScrub, lsScrub.pct, false);
+        }
+
+        function onLsScrubEnd(ev) {
+          if (!lsScrub) return;
+          if (ev && ev.cancelable) ev.preventDefault();
+          if (ev) ev.stopImmediatePropagation();
+          updateLsScrubUI(lsScrub, lsScrub.pct, true);
+          suppressClickUntil = Date.now() + 280;
+          if (lsPill && lsPill.parentNode) lsPill.parentNode.removeChild(lsPill);
+          lsPill = null;
+          lsScrub = null;
+        }
+
+        document.addEventListener("touchstart", onLsScrubStart, { passive: false, capture: true });
+        document.addEventListener("touchmove", onLsScrubMove, { passive: false, capture: true });
+        document.addEventListener("touchend", onLsScrubEnd, { passive: false, capture: true });
+        document.addEventListener("touchcancel", onLsScrubEnd, { passive: false, capture: true });
+        document.addEventListener("mousedown", onLsScrubStart, { capture: true });
+        document.addEventListener("mousemove", onLsScrubMove, { capture: true });
+        document.addEventListener("mouseup", onLsScrubEnd, { capture: true });
 
         // 隐蔽午夜剧场入口：连续点击左上角 Logo / 品牌图标 3 次，或在首页长按「永久域名 juchang8.com」直达 /midnight-theater
         var brandTapCount = 0;
