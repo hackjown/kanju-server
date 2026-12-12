@@ -4372,7 +4372,7 @@ def proxy_v1(subpath):
                 try:
                     import juchang8_qu as QU
                     pan_shares = [
-                        s for s in (_pan_search_budget(m_title, 5.0 if _is_tv_req else 2.5) or [])
+                        s for s in (_pan_search_budget(m_title, 3.0 if _is_tv_req else 2.0) or [])
                         if (s.get("pan_type") or "quark").lower() in ("115", "quark")
                         and not QU.is_non_4k_text(f"{s.get('quality_tag') or ''} {s.get('title') or ''}")
                     ] if allow_4k else []

@@ -357,7 +357,17 @@ class Api:
             return r.status_code, r.get_json(silent=True)
 
     def feed(self):
-        if self._feed and _now() - self._feed_at < 300:
+        if self._feed:
+            if _now() - self._feed_at >= 300 and not getattr(self, "_feed_refreshing", False):
+                self._feed_refreshing = True
+                def _bg():
+                    try:
+                        st, d = self.get("/v1/feed/home")
+                        if st == 200 and isinstance(d, dict) and d.get("sections"):
+                            self._feed, self._feed_at = d, _now()
+                    finally:
+                        self._feed_refreshing = False
+                threading.Thread(target=_bg, daemon=True).start()
             return self._feed
         st, d = self.get("/v1/feed/home")
         if st == 200 and isinstance(d, dict) and d.get("sections"):
@@ -719,7 +729,9 @@ def build_entry(conn, req, with_episodes=True):
     tried_other = 0
     for lo in _pick_lines(lines, req.get("line"), req.get("line_preference")):
         if _is_pan(lo):
-            if str(lo.get("id", "")).endswith(":guide") and any(_is_pan(x) and x is not lo for x in lines):
+            is_guide = str(lo.get("id", "")).endswith(":guide")
+            # 绝不在自动选源时对引导占位线路 (:guide) 或未绑定网盘线路做二次全网检索（会白白卡顿 10~15 秒）；仅用户手动点选时触发
+            if (is_guide or lo.get("is_bound") is False) and req.get("line") != lo.get("id"):
                 continue
             ep_num = (cur.get("episode_number") or (ep or {}).get("episode_number"))
             movie = (cat.get("content_kind") == "movie") or total <= 1
@@ -885,34 +897,43 @@ def _adult_item_to_tv_card(src_id, src_name, it):
 
 
 def _adult_tv_sections(per=8):
-    """把已启用的午夜成人源转为 TV 首页栏目（优先读取磁盘预热缓存，0ms 秒出）"""
+    """把已启用的午夜成人源转为 TV 首页栏目（并发读取磁盘预热缓存，不阻塞首页）"""
     KC = _kc()
     if not KC:
         return []
-    out = []
-    for s in KC.list_sources(include_disabled=False, adult_only=True):
+    srcs = KC.list_sources(include_disabled=False, adult_only=True)
+    if not srcs:
+        return []
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _fetch_one(s):
         sid = s["id"]
         sname = s.get("name") or f"成人源{sid}"
-        # 优先仅用已缓存的第 1 页（不阻塞 TV 首页加载）；未命中时短超时兜底
-        res = KC.browse_single_source(sid, page=1, timeout=4, force_refresh=False)
+        try:
+            res = KC.browse_single_source(sid, page=1, timeout=2, force_refresh=False)
+        except Exception:
+            return None
         if not res or not res.get("ok") or not res.get("items"):
-            continue
+            return None
         cards = []
         for it in (res.get("items") or [])[:per]:
             c = _adult_item_to_tv_card(sid, sname, it)
             if c:
                 cards.append(c)
         if not cards:
-            continue
+            return None
         total = int(res.get("total") or len(cards))
-        out.append({
+        return {
             "id": f"adult_src_{sid}",
             "title": f"🔞 {sname}",
             "subtitle": f"午夜专属 · 共 {total} 部 · 自动去广告/多源测速",
             "more_available": True,
             "cards": cards,
-        })
-    return out
+        }
+
+    with ThreadPoolExecutor(max_workers=min(4, len(srcs))) as ex:
+        results = list(ex.map(_fetch_one, srcs))
+    return [x for x in results if x]
 
 
 def h_home(conn, m):
@@ -921,10 +942,24 @@ def h_home(conn, m):
     lim = max(1, min(8, int(m.get("section_limit") or 3)))
     per = max(1, min(20, int(m.get("cards_per_section") or 8)))
     off = _dec_cursor(m.get("cursor"), "tv-home-v1") if m.get("cursor") else 0
-    adult_secs = _adult_tv_sections(per) if _tv_user_can_adult(conn) else []
-    total_all = len(secs) + len(adult_secs)
-    combined = [_tv_section(s, per) for s in secs] + adult_secs
-    out = combined[off:off + lim]
+    can_adult = _tv_user_can_adult(conn)
+    # 首页首屏 (off + lim <= len(secs)) 无需拉取午夜成人源，0ms 秒出推荐栏目
+    if off + lim <= len(secs):
+        adult_count = 0
+        if can_adult:
+            KC = _kc()
+            if KC:
+                try:
+                    adult_count = len(KC.list_sources(include_disabled=False, adult_only=True))
+                except Exception:
+                    adult_count = 0
+        total_all = len(secs) + adult_count
+        out = [_tv_section(s, per) for s in secs[off:off + lim]]
+    else:
+        adult_secs = _adult_tv_sections(per) if can_adult else []
+        total_all = len(secs) + len(adult_secs)
+        combined = [_tv_section(s, per) for s in secs] + adult_secs
+        out = combined[off:off + lim]
     nxt = off + lim
     return {
         "type": "receiver.home_response", "request_id": m.get("request_id"),
