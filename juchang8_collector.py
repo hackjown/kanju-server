@@ -114,7 +114,7 @@ _ADULT_VOD_CACHE = {}  # {vid: {"item": ..., "expire_at": ...}}
 def _fetch_maccms_page(source, wd="", page=1, ids=None, timeout=5):
     """通用 MacCMS v10 JSON 查询（支持关键词 wd / 分页 pg / 指定 ids）"""
     api_url = (source.get("api_url") or "").strip()
-    if not api_url:
+    if not api_url or api_url.lower().startswith("hpp://"):
         return []
     sep = "&" if "?" in api_url else "?"
     if ids is not None:
@@ -241,6 +241,31 @@ def get_adult_vod(vid):
     src = next((s for s in list_sources(include_disabled=True) if s["id"] == src_id), None)
     if not src:
         return None
+    if str(src.get("api_url") or "").strip().lower().startswith("hpp://"):
+        import juchang8_hpp as HPP
+        det = HPP.get_detail(src["api_url"], vod_id, timeout=14)
+        if not det:
+            return None
+        item_obj = {
+            "source_id": src["id"],
+            "source_name": src["name"],
+            "source_key": src["key"],
+            "is_4k": int(src.get("is_4k") or 0),
+            "vod_id": str(det.get("vod_id") or vod_id),
+            "vod_name": det.get("title") or "",
+            "vod_pic": det.get("poster") or "",
+            "vod_actor": det.get("actor") or "",
+            "vod_director": "",
+            "vod_year": det.get("year") or "",
+            "vod_area": det.get("area") or "短剧",
+            "vod_remarks": det.get("remarks") or "",
+            "vod_content": det.get("blurb") or "",
+            "type_name": det.get("type_name") or src["name"],
+            "play_lines": det.get("play_lines") or [],
+            "is_hpp": True,
+        }
+        _ADULT_VOD_CACHE[vid] = {"item": item_obj, "expire_at": now + 3600}
+        return item_obj
     items = _fetch_maccms_page(src, ids=vod_id, timeout=6)
     if not items:
         return None
@@ -342,10 +367,21 @@ def find_adult_cross_source_lines(primary_item, ep_idx=1, timeout=4.5):
                 continue
             chosen = eps[min(max(0, ep_idx - 1), len(eps) - 1)]
             u_str = (chosen.get("url") or "").strip()
+            ref_str = ""
+            uk = ""
+            if u_str.startswith("hpp_play://"):
+                import juchang8_hpp as HPP
+                resolved = HPP.resolve_play_url(u_str, timeout=15)
+                if not resolved or not resolved.get("ok"):
+                    continue
+                u_str = (resolved.get("url") or "").strip()
+                uk = resolved.get("url_kind") or "m3u8"
+                ref_str = resolved.get("referer") or ""
             if not u_str or not u_str.startswith("http") or u_str in seen_urls:
                 continue
             seen_urls.add(u_str)
-            uk = "m3u8" if ".m3u8" in u_str.lower() else ("mp4" if ".mp4" in u_str.lower() else "player")
+            if not uk:
+                uk = "m3u8" if ".m3u8" in u_str.lower() else ("mp4" if ".mp4" in u_str.lower() else "player")
             candidates.append({
                 "source_id": it.get("source_id"),
                 "source_name": it.get("source_name") or "成人源",
@@ -353,6 +389,7 @@ def find_adult_cross_source_lines(primary_item, ep_idx=1, timeout=4.5):
                 "play_from": pl.get("play_from") or pl.get("from") or it.get("source_key") or "线路",
                 "url": u_str,
                 "url_kind": uk,
+                "referer": ref_str,
                 "is_primary": is_primary,
                 "speed_ms": 99999,
             })
@@ -394,7 +431,8 @@ def find_adult_cross_source_lines(primary_item, ep_idx=1, timeout=4.5):
 
     if len(_ADULT_CROSS_CACHE) > 1000:
         _ADULT_CROSS_CACHE.clear()
-    _ADULT_CROSS_CACHE[vid_cache_key] = {"lines": candidates, "expire_at": now + 1800}
+    ttl_cross = 240 if primary_item.get("is_hpp") else 1800
+    _ADULT_CROSS_CACHE[vid_cache_key] = {"lines": candidates, "expire_at": now + ttl_cross}
     return candidates
 
 
@@ -462,6 +500,13 @@ def get_source_categories(source_id, timeout=12, force_refresh=False):
     if not src or not src.get("api_url"):
         return []
     api_url = src["api_url"].strip()
+    if api_url.lower().startswith("hpp://"):
+        import juchang8_hpp as HPP
+        cats = HPP.get_categories(api_url)
+        if cats:
+            _SRC_CAT_CACHE[source_id] = {"cats": cats, "expire_at": now + 3600}
+            _disk_cache_set(disk_key, cats)
+        return cats
     sep = "&" if "?" in api_url else "?"
     d, _ = _maccms_get_json(f"{api_url}{sep}ac=list&pg=1", timeout=timeout)
     if isinstance(d, dict):
@@ -647,6 +692,47 @@ def browse_single_source(source_id, q="", type_id="", page=1, timeout=18, force_
             if _prefetch and not q_s:
                 _prefetch_next_pages_async(source_id, tid_s, pg_i, cached.get("pagecount") or 1)
             return cached
+
+    if api_url.lower().startswith("hpp://"):
+        import juchang8_hpp as HPP
+        res_h = HPP.browse(api_url, type_id=tid_s, q=q_s, page=pg_i, timeout=min(timeout, 15))
+        if not res_h.get("ok"):
+            stale = _disk_cache_get(disk_key, ttl=86400 * 30)
+            if isinstance(stale, dict) and stale.get("ok"):
+                stale["categories"] = cats
+                stale["active_type_id"] = tid_s
+                return stale
+            return {"ok": False, "error": f"连接「{src['name']}」失败（{res_h.get('error')}）", "categories": cats, "active_type_id": tid_s}
+        h_items = []
+        for it in (res_h.get("items") or []):
+            vod_id_s = str(it.get("vod_id") or "")
+            h_items.append({
+                "vod_id": vod_id_s,
+                "title": it.get("title") or "",
+                "poster": it.get("poster") or "",
+                "remarks": it.get("remarks") or "",
+                "type_name": it.get("type_name") or src["name"],
+                "year": it.get("year") or "",
+                "area": it.get("area") or "短剧",
+                "actor": it.get("actor") or "",
+                "time": "",
+                "lines": [],
+            })
+        result = {
+            "ok": True,
+            "source": {"id": src["id"], "name": src["name"], "is_4k": int(src.get("is_4k") or 0), "latency_ms": src.get("latency_ms", -1)},
+            "categories": res_h.get("categories") or cats,
+            "active_type_id": res_h.get("active_type_id") or tid_s,
+            "page": int(res_h.get("page") or pg_i),
+            "pagecount": int(res_h.get("pagecount") or 1),
+            "total": int(res_h.get("total") or len(h_items)),
+            "items": h_items,
+        }
+        if h_items:
+            _disk_cache_set(disk_key, result)
+            if _prefetch and not q_s:
+                _prefetch_next_pages_async(source_id, tid_s, pg_i, result["pagecount"])
+        return result
 
     sep = "&" if "?" in api_url else "?"
     params = ["ac=detail", f"pg={pg_i}"]
@@ -867,18 +953,26 @@ def test_source_latency(source_id):
         url = row["api_url"]
     
     # 构造轻量级测试请求：拉取第1页列表
-    test_url = url.rstrip("/")
-    sep = "&" if "?" in test_url else "?"
-    test_url = f"{test_url}{sep}ac=list&pagesize=1"
-    
     t0 = time.time()
     latency = -1
-    try:
-        r = requests.get(test_url, timeout=5, headers={"User-Agent": "Mozilla/5.0 Juchang8Collector/1.0"})
-        if r.status_code == 200:
-            latency = int((time.time() - t0) * 1000)
-    except Exception:
-        latency = -1
+    if str(url or "").strip().lower().startswith("hpp://"):
+        try:
+            import juchang8_hpp as HPP
+            res_h = HPP.browse(url, page=1, timeout=8)
+            if res_h and res_h.get("ok"):
+                latency = int((time.time() - t0) * 1000)
+        except Exception:
+            latency = -1
+    else:
+        test_url = url.rstrip("/")
+        sep = "&" if "?" in test_url else "?"
+        test_url = f"{test_url}{sep}ac=list&pagesize=1"
+        try:
+            r = requests.get(test_url, timeout=5, headers={"User-Agent": "Mozilla/5.0 Juchang8Collector/1.0"})
+            if r.status_code == 200:
+                latency = int((time.time() - t0) * 1000)
+        except Exception:
+            latency = -1
     
     now = int(time.time())
     with _db() as conn:

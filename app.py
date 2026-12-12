@@ -2321,6 +2321,31 @@ def midnight_theater():
     return send_from_directory(os.path.join(HERE, "static"), "index.html")
 
 
+@app.route("/api/midnight/img", methods=["GET"])
+def api_midnight_img():
+    """透明解密成人短剧加密图床封面（如黄果短剧 AES-128-CBC 封面），缓存 24 小时"""
+    u = (request.args.get("u") or "").strip()
+    k = (request.args.get("k") or "").strip().lower()
+    if not u.startswith("http"):
+        return Response(b"", status=400)
+    try:
+        import juchang8_hpp as HPP
+        ref = "https://huangguoai.com/" if k == "huangguo" else "https://chengguodj.com/"
+        r = _rq.get(u, headers={"User-Agent": UA, "Referer": ref}, timeout=10, verify=False)
+        if r.status_code != 200 or not r.content:
+            return Response(b"", status=404)
+        if k == "huangguo":
+            plain, ctype = HPP.decrypt_huangguo_image(r.content)
+        else:
+            plain, ctype = r.content, r.headers.get("Content-Type", "image/jpeg")
+        resp = Response(plain, status=200, content_type=ctype)
+        resp.headers["Cache-Control"] = "public, max-age=86400"
+        resp.headers["Access-Control-Allow-Origin"] = "*"
+        return resp
+    except Exception:
+        return Response(b"", status=502)
+
+
 @app.route("/api/midnight/sources/access", methods=["GET"])
 def api_midnight_sources_access():
     """检查当前登录用户是否拥有午夜剧场「片源」专属权限，并返回已启用的成人采集源列表"""
@@ -3861,10 +3886,11 @@ def proxy_v1(subpath):
         for p_idx, cl in enumerate(cross_lines):
             u_str = cl["url"]
             uk = cl["url_kind"]
+            ref_q = f"&ref={urllib.parse.quote(cl['referer'], safe='')}" if cl.get("referer") else ""
             play_u = (
-                f"/proxy?u={urllib.parse.quote(u_str, safe='')}&format=m3u8"
+                f"/proxy?u={urllib.parse.quote(u_str, safe='')}{ref_q}&format=m3u8"
                 if uk == "m3u8"
-                else (f"/proxy?u={urllib.parse.quote(u_str, safe='')}" if uk == "mp4" else u_str)
+                else (f"/proxy?u={urllib.parse.quote(u_str, safe='')}{ref_q}" if uk == "mp4" else u_str)
             )
             spd = int(cl.get("speed_ms") or 99999)
             spd_tag = f"{spd}ms" if spd < 90000 else "备用"
