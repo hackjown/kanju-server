@@ -5,42 +5,93 @@
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
   <title>客户端下载 · 剧场8 - JUCHANG8.COM</title>
   <link rel="icon" type="image/png" href="/assets/app-icon-192.png?v=20261210-j8"/>
+  <script>
+    (function () {
+      var KEY = "movie-search:theme-preset";
+      var mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
+      function applyTheme() {
+        var preset = "";
+        try { preset = localStorage.getItem(KEY) || ""; } catch (e) {}
+        var theme;
+        if (preset === "movie-light") theme = "movie-light";
+        else if (preset === "movie-dark") theme = "movie-dark";
+        else theme = (mq && mq.matches) ? "movie-light" : "movie-dark";
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme === "movie-light" ? "light" : "dark";
+      }
+      applyTheme();
+      if (mq && mq.addEventListener) mq.addEventListener("change", applyTheme);
+      window.addEventListener("storage", function (ev) { if (!ev || ev.key === KEY) applyTheme(); });
+    })();
+  </script>
   <style>
     :root {
       --bg: #080d0b;
+      --bg-glow-1: rgba(16, 185, 129, 0.18);
+      --bg-glow-2: rgba(52, 211, 153, 0.10);
       --surface: rgba(16, 26, 22, 0.88);
       --border: rgba(52, 211, 153, 0.22);
       --text: #eef5f1;
+      --title: #ffffff;
       --muted: #93a89e;
       --accent: #34d399;
       --accent-dark: #06281c;
+      --back-bg: rgba(52, 211, 153, 0.10);
+      --back-hover: rgba(52, 211, 153, 0.18);
+      --tag-bg: rgba(52, 211, 153, 0.16);
+      --meta-bg: rgba(0, 0, 0, 0.25);
+      --meta-text: #7e968b;
+      --guide-bg: rgba(255, 255, 255, 0.03);
+      --guide-border: rgba(255, 255, 255, 0.08);
+      --card-shadow: none;
+    }
+    :root[data-theme="movie-light"] {
+      --bg: #f4f7f5;
+      --bg-glow-1: rgba(16, 185, 129, 0.12);
+      --bg-glow-2: rgba(52, 211, 153, 0.08);
+      --surface: rgba(255, 255, 255, 0.92);
+      --border: rgba(16, 185, 129, 0.22);
+      --text: #16241d;
+      --title: #0f1c16;
+      --muted: #52685d;
+      --accent: #059669;
+      --accent-dark: #ffffff;
+      --back-bg: rgba(5, 150, 105, 0.10);
+      --back-hover: rgba(5, 150, 105, 0.18);
+      --tag-bg: rgba(5, 150, 105, 0.12);
+      --meta-bg: rgba(15, 28, 22, 0.045);
+      --meta-text: #4b6156;
+      --guide-bg: rgba(255, 255, 255, 0.78);
+      --guide-border: rgba(15, 28, 22, 0.09);
+      --card-shadow: 0 8px 24px rgba(15, 28, 22, 0.06);
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       min-height: 100vh;
       background:
-        radial-gradient(900px 480px at 15% -10%, rgba(16, 185, 129, 0.18), transparent 60%),
-        radial-gradient(700px 420px at 90% 10%, rgba(52, 211, 153, 0.10), transparent 55%),
+        radial-gradient(900px 480px at 15% -10%, var(--bg-glow-1), transparent 60%),
+        radial-gradient(700px 420px at 90% 10%, var(--bg-glow-2), transparent 55%),
         var(--bg);
       color: var(--text);
       font: 14px/1.65 system-ui, -apple-system, "PingFang SC", "Noto Sans SC", sans-serif;
+      transition: background-color 0.18s ease, color 0.18s ease;
     }
     .wrap { max-width: 980px; margin: 0 auto; padding: 40px 20px 64px; }
     .topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 32px; }
     .back {
       display: inline-flex; align-items: center; gap: 6px;
       color: var(--accent); text-decoration: none; font-weight: 600;
-      padding: 6px 12px; border-radius: 8px; background: rgba(52, 211, 153, 0.1);
+      padding: 6px 12px; border-radius: 8px; background: var(--back-bg);
     }
-    .back:hover { background: rgba(52, 211, 153, 0.18); }
+    .back:hover { background: var(--back-hover); }
     .hero { display: flex; align-items: center; gap: 18px; margin-bottom: 28px; flex-wrap: wrap; }
     .hero img {
       width: 68px; height: 68px; border-radius: 16px;
-      box-shadow: 0 12px 30px rgba(16, 185, 129, 0.28);
-      border: 1px solid rgba(52, 211, 153, 0.35);
+      box-shadow: 0 12px 30px rgba(16, 185, 129, 0.24);
+      border: 1px solid var(--border);
     }
-    .hero h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: 0.5px; }
+    .hero h1 { font-size: 28px; margin: 0 0 4px; letter-spacing: 0.5px; color: var(--title); }
     .hero h1 b { color: var(--accent); }
     .sub { color: var(--muted); margin: 0; font-size: 14px; }
     .cards {
@@ -57,17 +108,18 @@
       flex-direction: column;
       justify-content: space-between;
       backdrop-filter: blur(10px);
+      box-shadow: var(--card-shadow);
     }
     .c-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
-    .c h3 { margin: 0; font-size: 17px; color: #fff; }
+    .c h3 { margin: 0; font-size: 17px; color: var(--title); }
     .tag {
       font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px;
-      background: rgba(52, 211, 153, 0.16); color: var(--accent); white-space: nowrap;
+      background: var(--tag-bg); color: var(--accent); white-space: nowrap;
     }
     .c p { color: var(--muted); font-size: 13px; margin: 0 0 14px; }
     .meta {
-      font-size: 12px; color: #7e968b; margin-bottom: 16px;
-      padding: 8px 10px; border-radius: 8px; background: rgba(0, 0, 0, 0.25);
+      font-size: 12px; color: var(--meta-text); margin-bottom: 16px;
+      padding: 8px 10px; border-radius: 8px; background: var(--meta-bg);
     }
     .btn {
       display: inline-flex; align-items: center; justify-content: center;
@@ -76,13 +128,16 @@
       border-radius: 10px; text-decoration: none; cursor: pointer; border: 0;
       transition: transform 0.15s ease, filter 0.15s ease;
     }
+    :root[data-theme="movie-light"] .btn {
+      background: linear-gradient(135deg, #10b981, #059669);
+    }
     .btn:hover { filter: brightness(1.06); transform: translateY(-1px); }
     .guide {
       margin-top: 28px; padding: 18px 20px; border-radius: 14px;
-      background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.08);
+      background: var(--guide-bg); border: 1px solid var(--guide-border);
       color: var(--muted); font-size: 13px;
     }
-    .guide b { color: var(--text); }
+    .guide b { color: var(--title); }
   </style>
 </head>
 <body>
