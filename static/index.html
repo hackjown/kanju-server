@@ -50,6 +50,13 @@
         try {
           // 禁用海外 P2P Tracker (tracker.novage.com.ua)，彻底消除首播 8 秒卡顿重试
           localStorage.setItem("movie-player-p2p-sharing-v1", "0");
+          // 新用户默认主题跟随系统、默认关闭弹幕
+          if (!localStorage.getItem("movie-search:theme-preset")) {
+            localStorage.setItem("movie-search:theme-preset", "movie-system");
+          }
+          if (localStorage.getItem("ai-movie-player-danmaku-visible:v2") === null) {
+            localStorage.setItem("ai-movie-player-danmaku-visible:v2", "false");
+          }
           var V = "j8_auth_v15";
           if (localStorage.getItem("j8_sw_auth_fix") !== V) {
             localStorage.setItem("j8_sw_auth_fix", V);
@@ -170,6 +177,52 @@
       }
       .j8-landscape-player .art-progress-indicator {
         touch-action: none !important;
+      }
+      /* 修复播放器窄宽（如左右侧栏同时展开）时时间与弹幕开关按钮重叠 */
+      .art-video-player .art-controls {
+        gap: 6px !important;
+      }
+      .art-video-player .art-controls-left,
+      .art-video-player .art-controls-right {
+        flex: 0 0 auto !important;
+        flex-shrink: 0 !important;
+      }
+      .art-video-player .art-control-time {
+        white-space: nowrap !important;
+        flex-shrink: 0 !important;
+        padding-right: 4px !important;
+      }
+      .art-video-player .art-controls-center {
+        flex: 1 1 0% !important;
+        min-width: 0 !important;
+        overflow: hidden !important;
+        justify-content: center !important;
+      }
+      .art-video-player .art-controls-center .artplayer-plugin-danmuku {
+        max-width: 100% !important;
+        min-width: 0 !important;
+        width: auto !important;
+        flex-wrap: nowrap !important;
+        gap: 4px !important;
+        padding-left: 2px !important;
+        padding-right: 2px !important;
+        box-sizing: border-box !important;
+      }
+      .art-video-player .art-controls-center .artplayer-plugin-danmuku .apd-emitter {
+        flex: 1 1 48px !important;
+        width: auto !important;
+        min-width: 0 !important;
+        max-width: 15rem !important;
+      }
+      .art-video-player .art-controls-center .artplayer-plugin-danmuku .apd-input {
+        min-width: 0 !important;
+        width: 100% !important;
+      }
+      .art-video-player .art-controls-center .artplayer-plugin-danmuku .apd-send {
+        min-width: auto !important;
+        padding-left: 8px !important;
+        padding-right: 8px !important;
+        flex-shrink: 0 !important;
       }
       @media (min-width: 1024px) {
         .art-control-j8-landscape { display: none !important; }
