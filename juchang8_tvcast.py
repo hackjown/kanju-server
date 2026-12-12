@@ -879,7 +879,8 @@ def _kc():
         return None
 
 
-_TV_MIDNIGHT_MODE = {}  # device_id -> expire_ts (30 分钟自动失效，防止客厅误开留存)
+_TV_MIDNIGHT_MODE = {}    # device_id -> expire_ts (30 分钟自动失效，防止客厅误开留存)
+_TV_MIDNIGHT_SOURCE = {}  # device_id -> src_id (None 表示全部片源总览；有值表示进入该片源的全部分类专页)
 
 
 def _tv_in_midnight_mode(conn):
@@ -888,6 +889,7 @@ def _tv_in_midnight_mode(conn):
     exp = _TV_MIDNIGHT_MODE.get(conn.device_id, 0)
     if exp <= _now():
         _TV_MIDNIGHT_MODE.pop(conn.device_id, None)
+        _TV_MIDNIGHT_SOURCE.pop(conn.device_id, None)
         return False
     return _tv_user_can_adult(conn)
 
@@ -914,7 +916,7 @@ def _adult_item_to_tv_card(src_id, src_name, it, conn=None):
 
 
 def _adult_tv_sections(per=8, conn=None):
-    """把已启用的午夜成人源转为 TV 午夜剧场专属栏目（每个片源独立一行，支持查看更多分页）"""
+    """把已启用的午夜成人源转为 TV 午夜剧场总览栏目（每个片源独立一行，点击查看更多或搜 8881..8887 可进入该源全部分类）"""
     KC = _kc()
     if not KC:
         return []
@@ -923,7 +925,8 @@ def _adult_tv_sections(per=8, conn=None):
         return []
     from concurrent.futures import ThreadPoolExecutor
 
-    def _fetch_one(s):
+    def _fetch_one(pair):
+        idx, s = pair
         sid = s["id"]
         sname = s.get("name") or f"成人源{sid}"
         try:
@@ -939,28 +942,104 @@ def _adult_tv_sections(per=8, conn=None):
                 cards.append(c)
         if not cards:
             return None
+        cats = res.get("categories") or []
+        cat_cnt = len(cats)
+        cat0_name = (cats[0].get("type_name") or "") if cats else ""
         total = int(res.get("total") or len(cards))
+        sub = f"{cat0_name + ' · ' if cat0_name else ''}共 {cat_cnt} 个分类 · 搜 888{idx} 进全部分类" if cat_cnt > 1 else f"午夜剧场 · 共 {total} 部 · 搜 000 退出"
         return {
             "id": f"adult_src_{sid}",
             "title": f"🔞 {sname}",
-            "subtitle": f"午夜剧场 · 共 {total} 部 · 搜 000 退出午夜模式",
+            "subtitle": sub,
             "more_available": True,
             "more_label": "查看更多",
             "cards": cards,
         }
 
     with ThreadPoolExecutor(max_workers=min(6, len(srcs))) as ex:
-        results = list(ex.map(_fetch_one, srcs))
+        results = list(ex.map(_fetch_one, enumerate(srcs, 1)))
     return [x for x in results if x]
+
+
+def _adult_source_category_sections(src_id, off=0, lim=3, per=8, conn=None):
+    """按需懒加载指定成人片源的全部分类栏目（每次只并发拉当前页的 lim 个分类，滚动加载不卡顿）"""
+    KC = _kc()
+    if not KC:
+        return [], 0
+    srcs = KC.list_sources(include_disabled=False, adult_only=True)
+    src = next((s for s in srcs if int(s["id"]) == int(src_id)), None)
+    if not src:
+        return [], 0
+    sname = src.get("name") or f"成人源{src_id}"
+    cats = KC.get_source_categories(src_id, timeout=8) or []
+    if not cats:
+        # 没有子分类时退回单行浏览
+        res = KC.browse_single_source(src_id, page=1, timeout=8, _prefetch=False)
+        if not res or not res.get("ok") or not res.get("items"):
+            return [], 0
+        cards = [x for x in (_adult_item_to_tv_card(src_id, sname, it, conn=conn) for it in (res.get("items") or [])[:per]) if x]
+        if not cards:
+            return [], 0
+        return [{
+            "id": f"adult_src_{src_id}",
+            "title": f"🔞 {sname}",
+            "subtitle": f"共 {int(res.get('total') or len(cards))} 部 · 搜 888 返回全部片源",
+            "more_available": True,
+            "more_label": "查看更多",
+            "cards": cards,
+        }], 1
+    total_cats = len(cats)
+    batch = cats[off:off + lim]
+    if not batch:
+        return [], total_cats
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _fetch_cat(c):
+        tid = str(c.get("type_id") or "").strip()
+        cname = (c.get("type_name") or tid or "默认").strip()
+        try:
+            res = KC.browse_single_source(src_id, type_id=tid, page=1, timeout=8, force_refresh=False, _prefetch=False)
+        except Exception:
+            return None
+        if not res or not res.get("ok") or not res.get("items"):
+            return None
+        cards = [x for x in (_adult_item_to_tv_card(src_id, sname, it, conn=conn) for it in (res.get("items") or [])[:per]) if x]
+        if not cards:
+            return None
+        total = int(res.get("total") or len(cards))
+        return {
+            "id": f"adult_cat_{src_id}_{tid}",
+            "title": f"🔞 {sname} · {cname}",
+            "subtitle": f"共 {total} 部 · 搜 888 返回全部片源 · 搜 000 退出",
+            "more_available": True,
+            "more_label": "查看更多",
+            "cards": cards,
+        }
+
+    with ThreadPoolExecutor(max_workers=min(4, len(batch))) as ex:
+        results = list(ex.map(_fetch_cat, batch))
+    return [x for x in results if x], total_cats
 
 
 def h_home(conn, m):
     lim = max(1, min(8, int(m.get("section_limit") or 3)))
     per = max(1, min(20, int(m.get("cards_per_section") or 8)))
     off = _dec_cursor(m.get("cursor"), "tv-home-v1") if m.get("cursor") else 0
-    # 若该电视已通过暗语 888 进入「午夜剧场模式」，首页直接呈现纯粹的午夜剧场多片源专页（搜 000 或 30 分钟后自动恢复客厅纯净首页）
+    # 若该电视已通过暗语 888 进入「午夜剧场模式」，首页直接呈现纯粹的午夜剧场专页（搜 000 或 30 分钟后自动恢复客厅纯净首页）
     if _tv_in_midnight_mode(conn):
         _TV_MIDNIGHT_MODE[conn.device_id] = _now() + 1800
+        active_sid = _TV_MIDNIGHT_SOURCE.get(conn.device_id)
+        if active_sid:
+            out, total_all = _adult_source_category_sections(active_sid, off=off, lim=lim, per=per, conn=conn)
+            nxt = off + lim
+            return {
+                "type": "receiver.home_response", "request_id": m.get("request_id"),
+                "sections": out,
+                "next_cursor": _enc_cursor("tv-home-v1", nxt) if nxt < total_all else None,
+                "meta": {"section_offset": off, "section_limit": lim, "cards_per_section": per,
+                         "returned_sections": len(out), "total_sections": total_all},
+                "generated_at": _iso(), "expires_at": _iso(_now() + 120),
+            }
         adult_secs = _adult_tv_sections(per, conn=conn)
         total_all = len(adult_secs)
         out = adult_secs[off:off + lim]
@@ -993,7 +1072,37 @@ def h_section_browse(conn, m):
     sid = m.get("section_id") or ""
     page = _dec_cursor(m.get("cursor"), "tv-browse-v1") if m.get("cursor") else 1
     page = max(1, page)
-    # 午夜专属成人片源栏目分页浏览
+    # 午夜专属成人片源单个分类分页浏览 (adult_cat_{src_id}_{type_id})
+    if str(sid).startswith("adult_cat_"):
+        if not _tv_user_can_adult(conn):
+            raise ReqError("forbidden", "无权限访问午夜片源，请联系管理员开通")
+        KC = _kc()
+        if not KC:
+            raise ReqError("unavailable", "采集服务不可用")
+        parts = str(sid).split("_", 3)
+        if len(parts) < 4:
+            raise ReqError("not_found", "分类不存在")
+        try:
+            src_id = int(parts[2])
+        except Exception:
+            raise ReqError("not_found", "片源不存在")
+        type_id = parts[3]
+        res = KC.browse_single_source(src_id, type_id=type_id, page=page, timeout=12)
+        if not res or not res.get("ok"):
+            raise ReqError("unavailable", (res or {}).get("error") or "加载分类失败")
+        sname = (res.get("source") or {}).get("name") or f"成人源{src_id}"
+        cats = res.get("categories") or []
+        cname = next((c.get("type_name") for c in cats if str(c.get("type_id")) == str(type_id)), "") or type_id
+        cards = [x for x in (_adult_item_to_tv_card(src_id, sname, it, conn=conn) for it in (res.get("items") or [])) if x]
+        pagecount = int(res.get("pagecount") or 1)
+        total = int(res.get("total") or len(cards))
+        return {
+            "type": "receiver.section_browse_response", "request_id": m.get("request_id"),
+            "section": {"id": sid, "title": f"🔞 {sname} · {cname}", "subtitle": f"共 {total} 部 · 第 {page} / {pagecount} 页"},
+            "cards": cards,
+            "next_cursor": _enc_cursor("tv-browse-v1", page + 1) if (page < pagecount and cards) else None,
+        }
+    # 午夜专属成人片源栏目分页浏览（同时自动切换本机首页为该片源的全部分类专页）
     if str(sid).startswith("adult_src_"):
         if not _tv_user_can_adult(conn):
             raise ReqError("forbidden", "无权限访问午夜片源，请联系管理员开通")
@@ -1004,16 +1113,20 @@ def h_section_browse(conn, m):
             src_id = int(str(sid).split("_")[-1])
         except Exception:
             raise ReqError("not_found", "片源不存在")
+        if getattr(conn, "device_id", None) and _tv_in_midnight_mode(conn):
+            _TV_MIDNIGHT_SOURCE[conn.device_id] = src_id
         res = KC.browse_single_source(src_id, page=page, timeout=12)
         if not res or not res.get("ok"):
             raise ReqError("unavailable", (res or {}).get("error") or "加载片源失败")
         sname = (res.get("source") or {}).get("name") or f"成人源{src_id}"
+        cats = res.get("categories") or []
         cards = [x for x in (_adult_item_to_tv_card(src_id, sname, it, conn=conn) for it in (res.get("items") or [])) if x]
         pagecount = int(res.get("pagecount") or 1)
         total = int(res.get("total") or len(cards))
+        hint = f" · 返回首页刷新即看全部 {len(cats)} 个分类" if len(cats) > 1 else ""
         return {
             "type": "receiver.section_browse_response", "request_id": m.get("request_id"),
-            "section": {"id": sid, "title": f"🔞 {sname}", "subtitle": f"共 {total} 部 · 第 {page} / {pagecount} 页"},
+            "section": {"id": sid, "title": f"🔞 {sname}", "subtitle": f"共 {total} 部 · 第 {page} / {pagecount} 页{hint}"},
             "cards": cards,
             "next_cursor": _enc_cursor("tv-browse-v1", page + 1) if (page < pagecount and cards) else None,
         }
@@ -1051,15 +1164,17 @@ def h_quick_search(conn, m):
     if q == "000":
         if getattr(conn, "device_id", None):
             _TV_MIDNIGHT_MODE.pop(conn.device_id, None)
+            _TV_MIDNIGHT_SOURCE.pop(conn.device_id, None)
         return {
             "type": "receiver.quick_search_response", "request_id": m.get("request_id"),
             "query": q, "scenario": m.get("scenario") or "general", "fields": m.get("fields") or ["all"],
             "items": [], "offset": off, "next_offset": None, "total": 0, "has_more": False,
         }
-    # 隐蔽暗语入口：仅已开通午夜片源权限的账号在搜索框输入 888（或 "888 橙果" / "888 关键词"）时
-    # 1) 激活本机「午夜剧场模式」(30 分钟有效)，切回首页即显示完整多片源午夜剧场专页；
-    # 2) 同时在搜索结果中直接返回最新午夜影片，支持即点即播。
-    is_secret = (q == "888" or q.startswith("888 "))
+    # 隐蔽暗语入口：仅已开通午夜片源权限的账号支持：
+    # - 888：进入午夜剧场总览（首页按片源分行）
+    # - 8881..8889 或 "888 橙果" / "888 奥斯卡"：进入该片源的全部分类专页（首页按该源的每个分类分行）
+    # - "888 关键词"：在所有午夜片源中搜索该关键词
+    is_secret = (q == "888" or q.startswith("888 ") or (q.startswith("888") and len(q) <= 5 and q[3:].isdigit()))
     if is_secret and _tv_user_can_adult(conn):
         if getattr(conn, "device_id", None):
             _TV_MIDNIGHT_MODE[conn.device_id] = _now() + 1800
@@ -1067,8 +1182,18 @@ def h_quick_search(conn, m):
         if KC:
             sub_q = q[3:].strip()
             srcs = KC.list_sources(include_disabled=False, adult_only=True)
-            # 若暗语后跟源名（如 "888 橙果" / "888 黄果"），精准浏览该片源
-            matched_src = next((s for s in srcs if sub_q and sub_q in (s.get("name") or "")), None) if sub_q else None
+            matched_src = None
+            if not sub_q:
+                if getattr(conn, "device_id", None):
+                    _TV_MIDNIGHT_SOURCE.pop(conn.device_id, None)
+            elif sub_q.isdigit():
+                idx_s = int(sub_q)
+                if 1 <= idx_s <= len(srcs):
+                    matched_src = srcs[idx_s - 1]
+            else:
+                matched_src = next((s for s in srcs if sub_q.lower() in (s.get("name") or "").lower()), None)
+            if matched_src and getattr(conn, "device_id", None):
+                _TV_MIDNIGHT_SOURCE[conn.device_id] = matched_src["id"]
             from concurrent.futures import ThreadPoolExecutor
             cards = []
             if matched_src:
