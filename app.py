@@ -1343,7 +1343,10 @@ def _strip_m3u8_ads(txt, base_url=""):
 def proxy_m3u8_directly(u, ref):
     """就地重写并直出 m3u8 播放列表；若上游实际返回的是 MP4 等二进制流，则自动无缝流式透传，绝不整文件读入内存"""
     import urllib.parse as up
-    range_hdr = request.headers.get("Range") if request else None
+    pu_m = up.urlparse(u)
+    explicit_m3u8 = (".m3u8" in (pu_m.path or "").lower()) or ("m3u8" in (request.args.get("format", "") if request else "").lower())
+    # 关键修复：对明确是 m3u8 清单的请求绝不向上游透传 Range: bytes=0-1，避免上游返回 2 字节 206 text/plain 导致 iOS 原生播放器拒播！
+    range_hdr = None if explicit_m3u8 else (request.headers.get("Range") if request else None)
     h, qu_pan = _pan_proxy_headers(u, ref, range_hdr=range_hdr)
 
     def wrap(absu, r_ref):

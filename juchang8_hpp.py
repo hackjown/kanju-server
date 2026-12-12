@@ -358,6 +358,16 @@ def _hg_browse(type_id="", q="", page=1, timeout=12):
     tid = str(type_id or "all").strip()
     if q:
         data = _hg_api("/api/search", params={"q": q, "page": pg, "size": 24}, timeout=timeout)
+        rows = data if isinstance(data, list) else ((data or {}).get("items") or (data or {}).get("list") or [])
+        # 单字或冷门词向量搜索为空时，回退常规列表按标题模糊过滤
+        if not rows and pg == 1:
+            try:
+                fb = _hg_api("/api/videos", params={"page": 1, "size": 50}, timeout=timeout)
+                fb_rows = fb if isinstance(fb, list) else ((fb or {}).get("items") or [])
+                rows = [r for r in fb_rows if q.lower() in str((r or {}).get("title") or "").lower()]
+                data = {"items": rows, "pagination": {"total": len(rows), "pages": 1}}
+            except Exception:
+                pass
     elif tid.startswith("rank:"):
         data = _hg_api(f"/api/ranks/{urllib.parse.quote(tid[5:])}", timeout=timeout)
     else:
@@ -434,6 +444,241 @@ def _hg_resolve_play(vid, ep_num, timeout=15):
 
 
 # ==============================================================================
+# 3. 18PORNY 短剧集库 (lovebox.xm0108.lol / www.18porny.cloud)
+# ==============================================================================
+_LB_BASES = ["https://lovebox.xm0108.lol", "https://www.18porny.cloud"]
+_LB_CATS = [
+    {"type_id": "series", "type_name": "短剧集"},
+    {"type_id": "aiduanju", "type_name": "AI短剧"},
+    {"type_id": "guochanchuanmei", "type_name": "国产传媒"},
+    {"type_id": "guochan", "type_name": "国产专区"},
+    {"type_id": "zhongwenjuqing", "type_name": "中文剧情"},
+    {"type_id": "juqinglunli", "type_name": "剧情伦理"},
+    {"type_id": "rihan", "type_name": "日韩专区"},
+    {"type_id": "zhongwenzimu", "type_name": "中文字幕"},
+    {"type_id": "dongman", "type_name": "动漫专区"},
+    {"type_id": "oumeihaiwai", "type_name": "欧美海外"},
+]
+_LB_PAGE_CACHE = {}
+
+
+def _lb_fetch(path, timeout=14):
+    last_err = "站点不可达"
+    for base in _LB_BASES:
+        url = path if path.startswith("http") else f"{base}{path}"
+        try:
+            r = _SESS.get(
+                url,
+                headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml", "Referer": base + "/"},
+                timeout=timeout,
+                allow_redirects=True,
+                verify=False,
+            )
+            if r.status_code == 200 and r.text:
+                return r.text, r.url, base
+            last_err = f"HTTP {r.status_code}"
+        except Exception as e:
+            last_err = str(e)
+    raise RuntimeError(last_err)
+
+
+def _lb_extract_player_aaaa(html):
+    at = html.find("player_aaaa")
+    if at < 0:
+        return None
+    start = html.find("{", at)
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(html)):
+        c = html[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif c == "\\":
+                esc = True
+            elif c == '"':
+                in_str = False
+            continue
+        if c == '"':
+            in_str = True
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    return json.loads(html[start:i + 1])
+                except Exception:
+                    return None
+    return None
+
+
+def _lb_parse_cards(html, base):
+    import html as _html
+    # 截取主结果区域，避免把空结果页下方的“大家正在看”误当搜索命中
+    scope = html
+    m_grid = re.search(r'<div[^>]+class="[^"]*(?:ys2-results-grid|ys2-series-grid)[^"]*"[^>]*>(.*?)</section>', html, re.S | re.I)
+    if m_grid:
+        scope = m_grid.group(1)
+    items = []
+    seen = set()
+    for m_art in re.finditer(r"<article\b[^>]*>(.*?)</article>", scope, re.S | re.I):
+        blk = m_art.group(1)
+        m_id = re.search(r'href="[^"]*/vod/(?:play|detail)/id/(\d+)', blk, re.I)
+        if not m_id:
+            continue
+        vid = m_id.group(1)
+        if vid in seen:
+            continue
+        title = ""
+        m_t = re.search(r'title="([^"]+)"', blk)
+        if m_t:
+            title = _html.unescape(m_t.group(1)).strip()
+        if not title:
+            m_h = re.search(r"<h[23][^>]*>(.*?)</h[23]>", blk, re.S | re.I)
+            if m_h:
+                title = _html.unescape(re.sub(r"<[^>]+>", "", m_h.group(1))).strip()
+        title = re.sub(r"^《|》$", "", title).strip()
+        if not title:
+            continue
+        poster = ""
+        m_img = re.search(r'<img[^>]+(?:data-src|src)="([^"]+)"', blk, re.I)
+        if m_img:
+            p = m_img.group(1).strip()
+            if p.startswith("//"):
+                poster = "https:" + p
+            elif p.startswith("/") and not p.startswith(("/template/", "/static/")):
+                poster = base + p
+            elif p.startswith("http"):
+                poster = p
+        remarks = ""
+        m_b = re.search(r'class="[^"]*(?:ys2-series-episodes|ys2-card-duration)[^"]*"[^>]*>(.*?)<', blk, re.S | re.I)
+        if m_b:
+            remarks = _html.unescape(re.sub(r"\s+", "", m_b.group(1))).strip()[:20]
+        seen.add(vid)
+        items.append({
+            "vod_id": vid,
+            "title": title[:200],
+            "poster": poster,
+            "remarks": remarks or "短剧",
+            "type_name": "18PORNY短剧",
+            "year": "",
+            "area": "短剧",
+            "actor": "",
+            "blurb": "",
+        })
+    return items
+
+
+def _lb_browse(type_id="", q="", page=1, timeout=14):
+    pg = max(1, int(page or 1))
+    tid = str(type_id or "series").strip().lower()
+    if q:
+        path = f"/vod/search/by/time/page/{pg}/wd/{urllib.parse.quote(q)}.html"
+    elif tid == "series":
+        path = f"/topic/index.html?by=time&page={pg}"
+    else:
+        path = f"/vod/show/id/{urllib.parse.quote(tid)}/page/{pg}.html" if pg > 1 else f"/vod/type/id/{urllib.parse.quote(tid)}.html"
+    html_text, _, base = _lb_fetch(path, timeout=timeout)
+    items = _lb_parse_cards(html_text, base)
+    has_more = len(items) >= 12
+    pagecount = pg + 1 if has_more else pg
+    return {
+        "ok": True,
+        "categories": _LB_CATS,
+        "active_type_id": tid,
+        "items": items,
+        "page": pg,
+        "pagecount": pagecount,
+        "total": max(len(items), pagecount * max(len(items), 16)),
+    }
+
+
+def _lb_detail(vid, timeout=14):
+    import html as _html
+    html_text, final_url, base = _lb_fetch(f"/vod/detail/id/{urllib.parse.quote(str(vid))}.html", timeout=timeout)
+    if not re.search(rf"/vod/(?:detail|play)/id/{re.escape(str(vid))}(?:[./])", final_url):
+        return None
+    title = ""
+    m_h1 = re.search(r"<h1[^>]*>(.*?)</h1>", html_text, re.S | re.I)
+    if m_h1:
+        title = _html.unescape(re.sub(r"<[^>]+>", "", m_h1.group(1))).strip()
+    if not title:
+        m_t = re.search(r"<title>(.*?)</title>", html_text, re.S | re.I)
+        if m_t:
+            title = _html.unescape(m_t.group(1)).split("-")[0].strip()
+    title = re.sub(r"^《|》$", "", title).strip() or str(vid)
+    poster = ""
+    m_p = re.search(r'data-poster="([^"]+)"', html_text, re.I) or re.search(r'class="[^"]*ys2-series-media[^"]*"[\s\S]*?<img[^>]+src="([^"]+)"', html_text, re.I)
+    if m_p:
+        p = m_p.group(1).strip()
+        poster = ("https:" + p) if p.startswith("//") else ((base + p) if p.startswith("/") else p)
+
+    eps = []
+    seen_nid = set()
+    m_list = re.search(r'class="[^"]*ys2-series-episode-list[^"]*"[^>]*>([\s\S]*?)</div>', html_text, re.I)
+    if m_list:
+        for m_ep in re.finditer(r'href="([^"]*/vod/play/id/\d+/sid/(\d+)/nid/(\d+)\.html)"[^>]*>(.*?)</a>', m_list.group(1), re.S | re.I):
+            sid_n, nid_n = int(m_ep.group(2)), int(m_ep.group(3))
+            if nid_n in seen_nid:
+                continue
+            seen_nid.add(nid_n)
+            lbl = _html.unescape(re.sub(r"<[^>]+>", "", m_ep.group(4))).strip() or f"第{nid_n}集"
+            eps.append((nid_n, {"name": lbl[:40], "url": f"hpp_play://lovebox/{vid}/{nid_n}"}))
+        eps.sort(key=lambda x: x[0])
+        eps = [x[1] for x in eps]
+
+    if not eps:
+        _LB_PAGE_CACHE[f"{vid}:1"] = (time.time(), html_text, base)
+        eps = [{"name": "正片", "url": f"hpp_play://lovebox/{vid}/1"}]
+
+    return {
+        "vod_id": str(vid),
+        "title": title,
+        "poster": poster,
+        "remarks": f"共{len(eps)}集" if len(eps) > 1 else "正片",
+        "type_name": "18PORNY短剧",
+        "year": "",
+        "area": "短剧",
+        "actor": "",
+        "blurb": "",
+        "play_lines": [{"play_from": "lovebox", "episodes": eps}],
+    }
+
+
+def _lb_resolve_play(vid, ep_num, timeout=15):
+    try:
+        key = f"{vid}:{int(ep_num)}"
+        cached = _LB_PAGE_CACHE.get(key)
+        if cached and (time.time() - cached[0]) < 120:
+            html_text, base = cached[1], cached[2]
+        else:
+            html_text, final_url, base = _lb_fetch(f"/vod/play/id/{urllib.parse.quote(str(vid))}/sid/1/nid/{int(ep_num)}.html", timeout=timeout)
+            if not re.search(rf"/vod/play/id/{re.escape(str(vid))}/sid/\d+/nid/{int(ep_num)}\.html", final_url):
+                return {"ok": False, "error": "该集不存在或已下架"}
+            _LB_PAGE_CACHE[key] = (time.time(), html_text, base)
+        u = ""
+        cfg = _lb_extract_player_aaaa(html_text)
+        if cfg:
+            u = str(cfg.get("url") or "").replace("\\/", "/").replace("\\u002F", "/").replace("\\u002f", "/").replace("&amp;", "&").strip()
+        if not u.startswith("http"):
+            # 兼容 Nuxt SSR payload 中以 \u002F 转义的 m3u8 播放地址
+            unesc = html_text.replace("\\u002F", "/").replace("\\u002f", "/").replace("\\/", "/").replace("&amp;", "&")
+            m_u = re.search(r'(https?://[^\s"\'<>\\]+?\.m3u8[^\s"\'<>\\]*)', unesc, re.I)
+            if m_u:
+                u = m_u.group(1).strip()
+        if not u.startswith("http"):
+            return {"ok": False, "error": "该集暂无可用播放地址"}
+        kind = "m3u8" if ".m3u8" in u.lower() else "mp4"
+        return {"ok": True, "url": u, "url_kind": kind, "referer": base + "/"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+# ==============================================================================
 # 统一调度入口
 # ==============================================================================
 def get_categories(api_url):
@@ -442,6 +687,8 @@ def get_categories(api_url):
         return list(_CG_CATS)
     if k == "huangguo":
         return list(_HG_CATS)
+    if k == "lovebox":
+        return list(_LB_CATS)
     return []
 
 
@@ -452,6 +699,8 @@ def browse(api_url, type_id="", q="", page=1, timeout=14):
             return _cg_browse(type_id=type_id, q=q, page=page, timeout=timeout)
         if k == "huangguo":
             return _hg_browse(type_id=type_id, q=q, page=page, timeout=timeout)
+        if k == "lovebox":
+            return _lb_browse(type_id=type_id, q=q, page=page, timeout=timeout)
         return {"ok": False, "error": f"不支持的 HPP 源: {k}"}
     except Exception as e:
         return {"ok": False, "error": str(e), "categories": get_categories(api_url)}
@@ -464,6 +713,8 @@ def get_detail(api_url, vod_id, timeout=14):
             return _cg_detail(vod_id, timeout=timeout)
         if k == "huangguo":
             return _hg_detail(vod_id, timeout=timeout)
+        if k == "lovebox":
+            return _lb_detail(vod_id, timeout=timeout)
     except Exception:
         return None
     return None
@@ -487,4 +738,6 @@ def resolve_play_url(hpp_play_url, timeout=15):
         return _cg_resolve_play(vod_id, ep_num, timeout=timeout)
     if kind == "huangguo":
         return _hg_resolve_play(vod_id, ep_num, timeout=timeout)
+    if kind == "lovebox":
+        return _lb_resolve_play(vod_id, ep_num, timeout=timeout)
     return {"ok": False, "error": f"未知 HPP 类型: {kind}"}
