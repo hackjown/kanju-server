@@ -1570,6 +1570,11 @@ def _save_history(conn, p):
                     line_id=p.get("line_id") or p.get("selected_line_id") or p.get("playback_source_id") or "",
                     line_label=p.get("line_label") or p.get("source_label") or "",
                     play_from=p.get("play_from") or "")
+        try:
+            import juchang8_plus as KP
+            KP.add_growth(uid, "watch", 10, daily_limit=3, ref_key=str(vid))
+        except Exception:
+            pass
     except Exception:
         pass
 

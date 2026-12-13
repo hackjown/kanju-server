@@ -415,12 +415,102 @@ class _AnnouncementsProxy(list):
 ANNOUNCEMENTS = _AnnouncementsProxy()
 
 
+_CULTIVATION_TIERS = [
+    ("lianqi", "练气", 0, 60, 20, 2),
+    ("zhuji", "筑基", 720, 120, 40, 5),
+    ("jindan", "金丹", 2160, 240, 90, 10),
+    ("yuanying", "元婴", 5040, 480, 200, 20),
+    ("huashen", "化神", 10800, 960, 400, 50),
+]
+
+_CULTIVATION_LEVELS = []
+_lv_idx = 1
+for _tk, _tn, _bg, _sg, _bt, _st in _CULTIVATION_TIERS:
+    for _sub in range(1, 10):
+        _CULTIVATION_LEVELS.append({
+            "level": _lv_idx,
+            "key": _tk,
+            "title": f"{_tn}{_sub}层",
+            "min_growth": _bg + (_sub - 1) * _sg,
+            "daily_tokens": _bt + (_sub - 1) * _st,
+        })
+        _lv_idx += 1
+
+
+def cultivation_info(growth):
+    g = max(0, int(growth or 0))
+    cur = _CULTIVATION_LEVELS[0]
+    nxt = _CULTIVATION_LEVELS[1]
+    for i, lv in enumerate(_CULTIVATION_LEVELS):
+        if g >= lv["min_growth"]:
+            cur = lv
+            nxt = _CULTIVATION_LEVELS[i + 1] if i + 1 < len(_CULTIVATION_LEVELS) else None
+        else:
+            break
+    return cur, nxt
+
+
 def level_of(growth):
-    lv = 1
-    for i, g in enumerate(LEVEL_GROWTH):
-        if growth >= g:
-            lv = i + 1
-    return lv
+    cur, _ = cultivation_info(growth)
+    return cur["level"]
+
+
+def _ensure_growth_log(c):
+    c.execute("""CREATE TABLE IF NOT EXISTS growth_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        uid INTEGER NOT NULL,
+        action TEXT NOT NULL,
+        ref_key TEXT DEFAULT '',
+        day TEXT NOT NULL,
+        amount INTEGER NOT NULL,
+        at INTEGER NOT NULL
+    )""")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_growth_log_uid_day ON growth_log(uid, action, day)")
+
+
+def add_growth(uid, action, amount, daily_limit=0, ref_key="", conn=None):
+    """为指定账号累加真实成长值并自动晋升境界等级（支持每日次数上限与单日去重）"""
+    if not uid or not amount or int(amount) <= 0:
+        return 0
+    own = conn is None
+    c = _conn() if own else conn
+    try:
+        _ensure_growth_log(c)
+        day = time.strftime("%Y-%m-%d")
+        act = str(action or "other")
+        rk = str(ref_key or "")
+        if daily_limit and daily_limit > 0:
+            cnt = c.execute(
+                "SELECT COUNT(*) FROM growth_log WHERE uid=? AND action=? AND day=?",
+                (uid, act, day)
+            ).fetchone()[0]
+            if cnt >= daily_limit:
+                return 0
+        if rk:
+            exists = c.execute(
+                "SELECT 1 FROM growth_log WHERE uid=? AND action=? AND day=? AND ref_key=?",
+                (uid, act, day, rk)
+            ).fetchone()
+            if exists:
+                return 0
+        u = _user(c, uid)
+        if not u:
+            return 0
+        new_g = int(u["growth"] or 0) + int(amount)
+        new_lv = level_of(new_g)
+        c.execute("UPDATE users SET growth=?, level=? WHERE id=?", (new_g, new_lv, uid))
+        c.execute(
+            "INSERT INTO growth_log(uid,action,ref_key,day,amount,at) VALUES(?,?,?,?,?,?)",
+            (uid, act, rk, day, int(amount), int(time.time()))
+        )
+        if own:
+            c.commit()
+        return int(amount)
+    except Exception:
+        return 0
+    finally:
+        if own:
+            c.close()
 
 
 def _user(c, uid):
@@ -430,7 +520,14 @@ def _user(c, uid):
 def _apply(c, uid, delta, reason):
     u = _user(c, uid)
     bal = max(0, (u["tokens"] or 0) + delta)
-    growth = (u["growth"] or 0) + (2 if reason == "play" and delta < 0 else 0)
+    g_add = 0
+    if reason in ("invite", "invited"):
+        g_add = 100
+    elif str(reason or "").startswith("redeem_4k"):
+        g_add = 15
+    elif reason == "play" and delta < 0:
+        g_add = 2
+    growth = (u["growth"] or 0) + g_add
     c.execute("UPDATE users SET tokens=?, growth=?, level=? WHERE id=?",
               (bal, growth, level_of(growth), uid))
     c.execute("INSERT INTO quota_log(uid,delta,reason,balance,at) VALUES(?,?,?,?,?)",
@@ -442,21 +539,26 @@ def quota_view(uid):
     c = _conn()
     day = time.strftime("%Y-%m-%d")
     granted = False
+    u0 = _user(c, uid)
+    cur_lv0, _ = cultivation_info((u0["growth"] if u0 else 0) or 0)
+    daily_tok = cur_lv0["daily_tokens"]
     if not c.execute("SELECT 1 FROM daily_grant WHERE uid=? AND day=?", (uid, day)).fetchone():
         c.execute("INSERT INTO daily_grant(uid,day) VALUES(?,?)", (uid, day))
-        _apply(c, uid, DAILY_GRANT, "daily")
+        _apply(c, uid, daily_tok, "daily")
         granted = True
+    # 每日首次登录自动签到 +20 成长值（同一天仅记一次，支持旧账号今日补领成长）
+    add_growth(uid, "daily", 20, daily_limit=1, conn=c)
     c.commit()
     u = _user(c, uid)
     log = [dict(r) for r in c.execute(
         "SELECT delta,reason,balance,at FROM quota_log WHERE uid=? ORDER BY id DESC LIMIT 20",
         (uid,)).fetchall()]
     c.close()
-    growth = u["growth"] or 0
-    lv = level_of(growth)
-    nxt = LEVEL_GROWTH[lv] if lv < len(LEVEL_GROWTH) else None
-    return {"tokens": u["tokens"], "level": lv, "growth": growth,
-            "next_level_growth": nxt, "daily_granted": granted,
+    growth = int((u["growth"] if u else 0) or 0)
+    cur_lv, nxt_lv = cultivation_info(growth)
+    return {"tokens": u["tokens"] if u else 0, "level": cur_lv["level"], "level_title": cur_lv["title"],
+            "growth": growth, "next_level_growth": nxt_lv["min_growth"] if nxt_lv else None,
+            "daily_granted": granted, "checked_in_today": True, "daily_tokens": cur_lv["daily_tokens"],
             "play_cost": PLAY_COST, "play_cost_4k": PLAY_COST_4K, "log": log}
 
 

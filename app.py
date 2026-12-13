@@ -2464,7 +2464,7 @@ def api_4k_status():
     if not u:
         return jsonify({"ok": True, "logged_in": False, "can_4k": False, "is_admin": False,
                         "is_permanent": False, "vip_4k_until": 0, "tokens": 0, "plans": plans})
-    KP.quota_view(u["id"])
+    q_info = KP.quota_view(u["id"])
     u = KM.user_by_id(u["id"]) or u
     is_admin = u.get("role") == "admin"
     is_perm = is_admin or int(u.get("can_4k") or 0) == 1
@@ -2476,6 +2476,8 @@ def api_4k_status():
         "is_permanent": is_perm,
         "vip_4k_until": int(u.get("vip_4k_until") or 0),
         "tokens": int(u.get("tokens") or 0),
+        "checked_in_today": True,
+        "daily_tokens": int((q_info or {}).get("daily_tokens") or 20),
         "plans": plans,
     })
 
@@ -3301,6 +3303,10 @@ def proxy_v1(subpath):
 
     # AI 语义找片 SSE 流式直通代理（/v1/responses, /v1/responses/client-tool-results, /v1/runs/stream）
     if subpath in ("responses", "responses/client-tool-results", "runs/stream") and request.method == "POST":
+        if subpath == "responses":
+            _u_ai = _me()
+            if _u_ai:
+                KP.add_growth(_u_ai["id"], "ai_search", 5, daily_limit=5)
         qs = request.query_string.decode("utf-8")
         full_path = "/v1/" + subpath + (f"?{qs}" if qs else "")
         body = request.get_json(silent=True) if request.is_json else None
@@ -3975,6 +3981,8 @@ def proxy_v1(subpath):
                         line_label=payload.get("line_label") or res_p.get("lineLabel") or res_p.get("line_label") or "",
                         play_from=payload.get("play_from") or res_p.get("playFrom") or res_p.get("play_from") or "",
                     )
+                    # 日常观影自动积累成长值（+10 成长/部，每日上限 3 次，1080P 不耗词元）
+                    KP.add_growth(uid, "watch", 10, daily_limit=3, ref_key=str(vid))
                 elif op_type == "history_delete" and vid:
                     KM.hist_del(uid, vid)
                 elif op_type == "history_clear":

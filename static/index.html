@@ -575,6 +575,9 @@
                   '<div>' + p.label + '</div><div style="font-size:11px;margin-top:2px;opacity:0.9;">' + p.cost + ' 词元</div></button>';
               }).join("");
               box.innerHTML =
+                (d.logged_in && d.checked_in_today
+                  ? '<div style="margin-bottom:8px;padding:6px 10px;border-radius:8px;background:var(--movie-primary-muted);color:var(--movie-primary-strong);font-size:12px;font-weight:700;">📅 今日登录已自动签到（+' + (d.daily_tokens || 20) + ' 词元 / +20 成长值）</div>'
+                  : '') +
                 '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">' +
                   '<strong style="font-size:13px;color:var(--movie-text);">✨ 词元兑换真 4K 超清片源</strong>' +
                   (d.logged_in ? '<span style="font-size:12px;font-weight:700;color:var(--movie-primary-strong);">剩余 ' + (d.tokens || 0) + ' 词元</span>' : '') +
