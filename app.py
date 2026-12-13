@@ -3708,33 +3708,122 @@ def proxy_v1(subpath):
         resp.headers["Access-Control-Allow-Credentials"] = "true"
         return resp
 
-    # 7. 播放历史与收藏状态同步
+    # 7. 播放历史与收藏状态同步（Web / iOS / Android / TV 全端共用同一张 SQLite 表，严格对齐前端 Zod Schema）
+    def _lib_iso(ts):
+        try:
+            t = float(ts or 0)
+            if t <= 0:
+                t = time.time()
+        except Exception:
+            t = time.time()
+        return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t))
+
+    def _lib_hist_item(r):
+        cid = str(r.get("cid") or "").strip()
+        title = (r.get("title") or "").strip() or cid
+        poster = (r.get("poster") or "").strip()
+        ep = (r.get("episode") or "").strip()
+        pos = max(0, int(float(r.get("position") or 0)))
+        dur = max(0, int(float(r.get("duration") or 0)))
+        prog = min(100, max(0, int(pos * 100 / dur))) if dur > 0 else 0
+        iso = _lib_iso(r.get("updated_at"))
+        card = {"id": cid, "variant_id": cid, "title": title, "genres": []}
+        if poster:
+            card["poster_url"] = poster
+        resume = {"position_seconds": pos, "genres": []}
+        if ep:
+            resume["episode_label"] = ep
+            resume["episode_id"] = ep
+        if dur > 0:
+            resume["duration_seconds"] = dur
+        item = {
+            "id": f"hist_{cid}",
+            "variant_id": cid,
+            "title": title,
+            "position_seconds": pos,
+            "progress": prog,
+            "card": card,
+            "resume": resume,
+            "categories": {"genres": [], "areas": [], "languages": [], "tags": []},
+            "watched_at": iso,
+            "updated_at": iso,
+        }
+        if poster:
+            item["poster_url"] = poster
+        if ep:
+            item["episode_label"] = ep
+            item["episode_id"] = ep
+        if dur > 0:
+            item["duration_seconds"] = dur
+        return item
+
+    def _lib_fav_item(r):
+        cid = str(r.get("cid") or "").strip()
+        title = (r.get("title") or "").strip() or cid
+        poster = (r.get("poster") or "").strip()
+        iso = _lib_iso(r.get("added_at") or r.get("updated_at"))
+        card = {"id": cid, "variant_id": cid, "title": title, "genres": []}
+        if poster:
+            card["poster_url"] = poster
+        item = {
+            "id": f"fav_{cid}",
+            "variant_id": cid,
+            "title": title,
+            "card": card,
+            "categories": {"genres": [], "areas": [], "languages": [], "tags": []},
+            "created_at": iso,
+            "updated_at": iso,
+        }
+        if poster:
+            item["poster_url"] = poster
+        return item
+
     if subpath == "users/me/library/status":
         u = _me()
-        ids = [i.strip() for i in (request.args.get("ids") or "").split(",") if i.strip()]
+        raw_ids = request.args.get("variant_ids") or request.args.get("ids") or ""
+        ids = [i.strip() for i in raw_ids.split(",") if i.strip()]
+        view = (request.args.get("view") or "").strip().lower()
         items = []
+        items_by_vid = {}
         if u and ids:
             uid = u["id"]
             c = KM._conn()
             try:
                 for cid in ids:
-                    fav = bool(c.execute("SELECT 1 FROM favorites WHERE uid=? AND cid=?", (uid, cid)).fetchone())
-                    h = c.execute("SELECT episode, position, duration, updated_at FROM history WHERE uid=? AND cid=?", (uid, cid)).fetchone()
-                    item = {
-                        "variant_id": cid,
-                        "favorite": fav,
-                        "updated_at": h["updated_at"] if h else None
-                    }
+                    fav_r = c.execute("SELECT added_at FROM favorites WHERE uid=? AND cid=?", (uid, cid)).fetchone()
+                    h = c.execute("SELECT cid, title, poster, episode, position, duration, updated_at FROM history WHERE uid=? AND cid=?", (uid, cid)).fetchone()
+                    fav = bool(fav_r)
+                    ts_val = (h["updated_at"] if h else None) or (fav_r["added_at"] if fav_r else None)
+                    item = {"variant_id": cid, "favorite": fav}
+                    if ts_val:
+                        item["updated_at"] = _lib_iso(ts_val)
                     if h:
-                        item["resume"] = {
-                            "episode_id": h["episode"],
-                            "position_seconds": h["position"],
-                            "duration_seconds": h["duration"]
-                        }
+                        hd = dict(h)
+                        hi = _lib_hist_item(hd)
+                        item["resume"] = hi["resume"]
+                        if view == "compact":
+                            if hd.get("title"):
+                                item["title"] = hd["title"]
+                        else:
+                            item["history"] = hi
                     items.append(item)
+                    items_by_vid[cid] = item
             finally:
                 c.close()
-        resp = jsonify({"object": "library.status", "items": items})
+        out = {
+            "object": "user.library.status",
+            "items": items,
+            "meta": {
+                "requested_count": len(ids),
+                "returned_count": len(items),
+                "cache": {"scope": "user", "ttl_ms": 15000},
+            },
+        }
+        if view == "compact":
+            out["view"] = "compact"
+        else:
+            out["items_by_variant_id"] = items_by_vid
+        resp = jsonify(out)
         resp.headers["Access-Control-Allow-Origin"] = "*"
         return resp
 
@@ -3748,30 +3837,79 @@ def proxy_v1(subpath):
             for op in ops:
                 if not isinstance(op, dict):
                     continue
-                op_id = op.get("opId") or op.get("op_id")
-                op_type = op.get("type")
-                vid = op.get("variantId") or op.get("cid")
-                if op_type == "favorite_set" and vid:
+                op_id = op.get("op_id") or op.get("opId")
+                op_type = (op.get("type") or "").strip()
+                payload = op.get("payload") if isinstance(op.get("payload"), dict) else {}
+                card_p = payload.get("card") if isinstance(payload.get("card"), dict) else {}
+                res_p = payload.get("resume") if isinstance(payload.get("resume"), dict) else (op.get("resume") if isinstance(op.get("resume"), dict) else {})
+                vid = (
+                    op.get("variant_id") or op.get("variantId") or op.get("cid")
+                    or payload.get("variant_id") or payload.get("variantId") or payload.get("cid")
+                    or card_p.get("variant_id") or card_p.get("id") or ""
+                )
+                title = (
+                    payload.get("title") or op.get("title") or card_p.get("title") or ""
+                )
+                poster = (
+                    payload.get("poster_url") or payload.get("poster")
+                    or op.get("poster_url") or op.get("poster")
+                    or card_p.get("poster_url") or ""
+                )
+                if op_type in ("history_upsert", "resume_set") and vid:
+                    ep = (
+                        payload.get("episode_label") or payload.get("episode_id") or payload.get("episode")
+                        or res_p.get("episode_label") or res_p.get("episodeId") or res_p.get("episode_id") or res_p.get("episode") or ""
+                    )
+                    pos = (
+                        payload.get("position_seconds") if payload.get("position_seconds") is not None else (
+                            res_p.get("position_seconds") if res_p.get("position_seconds") is not None else (
+                                res_p.get("positionSeconds") if res_p.get("positionSeconds") is not None else (res_p.get("position") or 0)
+                            )
+                        )
+                    )
+                    dur = (
+                        payload.get("duration_seconds") if payload.get("duration_seconds") is not None else (
+                            res_p.get("duration_seconds") if res_p.get("duration_seconds") is not None else (
+                                res_p.get("durationSeconds") if res_p.get("durationSeconds") is not None else (res_p.get("duration") or 0)
+                            )
+                        )
+                    )
+                    KM.hist_put(
+                        uid, vid, title, poster, str(ep or ""),
+                        pos or 0, dur or 0,
+                        line_id=payload.get("line_id") or res_p.get("lineId") or res_p.get("line_id") or op.get("lineId") or op.get("line_id") or "",
+                        line_label=payload.get("line_label") or res_p.get("lineLabel") or res_p.get("line_label") or "",
+                        play_from=payload.get("play_from") or res_p.get("playFrom") or res_p.get("play_from") or "",
+                    )
+                elif op_type == "history_delete" and vid:
+                    KM.hist_del(uid, vid)
+                elif op_type == "history_clear":
+                    KM.hist_del(uid, None)
+                elif op_type == "favorite_upsert" and vid:
+                    KM.fav_add(uid, vid, title, poster)
+                elif op_type == "favorite_delete" and vid:
+                    KM.fav_del(uid, vid)
+                elif op_type == "favorite_clear":
+                    c = KM._conn()
+                    try:
+                        c.execute("DELETE FROM favorites WHERE uid=?", (uid,))
+                        c.commit()
+                    finally:
+                        c.close()
+                elif op_type == "favorite_set" and vid:
                     if op.get("favorite"):
-                        KM.fav_add(uid, vid, op.get("title", ""), op.get("poster", ""))
+                        KM.fav_add(uid, vid, title, poster)
                     else:
                         KM.fav_del(uid, vid)
-                    if op_id:
-                        accepted.append(op_id)
-                elif op_type == "resume_set" and vid:
-                    res = op.get("resume") or {}
-                    KM.hist_put(uid, vid, op.get("title", ""), op.get("poster", ""),
-                                res.get("episodeId") or res.get("episode") or "",
-                                res.get("positionSeconds") or res.get("position") or 0,
-                                res.get("durationSeconds") or res.get("duration") or 0,
-                                line_id=res.get("lineId") or res.get("line_id") or op.get("lineId") or op.get("line_id") or "",
-                                line_label=res.get("lineLabel") or res.get("line_label") or "",
-                                play_from=res.get("playFrom") or res.get("play_from") or "")
-                    if op_id:
-                        accepted.append(op_id)
-                elif op_id:
+                if op_id:
                     accepted.append(op_id)
-        resp = jsonify({"accepted_op_ids": accepted, "rejected_ops": []})
+        resp = jsonify({
+            "object": "user.library_sync",
+            "state": "accepted",
+            "queued": len(accepted),
+            "accepted_op_ids": accepted,
+            "rejected_ops": [],
+        })
         resp.headers["Access-Control-Allow-Origin"] = "*"
         return resp
 
@@ -3790,15 +3928,43 @@ def proxy_v1(subpath):
 
     if subpath == "users/me/favorites":
         u = _me()
-        items = KM.fav_list(u["id"]) if u else []
-        resp = jsonify({"items": items})
+        lim = max(1, min(100, int(request.args.get("limit") or 24)))
+        q_f = (request.args.get("q") or "").strip().lower()
+        raw_rows = KM.fav_list(u["id"]) if u else []
+        if q_f:
+            raw_rows = [r for r in raw_rows if q_f in (r.get("title") or "").lower()]
+        total_cnt = len(raw_rows)
+        fmt_items = [_lib_fav_item(r) for r in raw_rows[:lim] if r.get("cid")]
+        resp = jsonify({
+            "object": "user.favorites.list",
+            "items": fmt_items,
+            "categories": {
+                "kinds": [], "kind_facets": [], "unclassified_count": total_cnt,
+                "genres": [], "areas": [], "years": [],
+            },
+            "meta": {"limit": lim, "returned_count": len(fmt_items), "total_count": total_cnt},
+        })
         resp.headers["Access-Control-Allow-Origin"] = "*"
         return resp
 
     if subpath == "users/me/history":
         u = _me()
-        items = KM.hist_list(u["id"]) if u else []
-        resp = jsonify({"items": items})
+        lim = max(1, min(100, int(request.args.get("limit") or 24)))
+        q_h = (request.args.get("q") or "").strip().lower()
+        raw_rows = KM.hist_list(u["id"], 200) if u else []
+        if q_h:
+            raw_rows = [r for r in raw_rows if q_h in (r.get("title") or "").lower()]
+        total_cnt = len(raw_rows)
+        fmt_items = [_lib_hist_item(r) for r in raw_rows[:lim] if r.get("cid")]
+        resp = jsonify({
+            "object": "user.watch_history.list",
+            "items": fmt_items,
+            "categories": {
+                "kinds": [], "kind_facets": [], "unclassified_count": total_cnt,
+                "genres": [], "areas": [], "years": [],
+            },
+            "meta": {"limit": lim, "returned_count": len(fmt_items), "total_count": total_cnt},
+        })
         resp.headers["Access-Control-Allow-Origin"] = "*"
         return resp
 
