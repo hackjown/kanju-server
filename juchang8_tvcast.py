@@ -848,8 +848,8 @@ def h_bootstrap(conn, m):
             "sync_notice": "收藏与观看记录会同步到使用同一账号的其他设备。" if not guest else "游客账号无法在其他设备自动同步。",
         },
         "site": {"name": SITE_NAME, "theme": {}},
-        "modules": [{"id": x, "enabled": True} for x in ("home", "history", "favorites", "quick_search")],
-        "excluded_modules": ["watch_calendar"],
+        "modules": [{"id": x, "enabled": True} for x in ("home", "history", "quick_search")],
+        "excluded_modules": ["watch_calendar", "favorites"],
         "generated_at": _iso(),
     }
 
@@ -1292,8 +1292,8 @@ def h_library(conn, m):
     uid = _local_uid(conn)
     KM = _km()
     rows = []
-    if uid and KM:
-        rows = KM.fav_list(uid) if sec == "favorites" else KM.hist_list(uid, 200)
+    if uid and KM and sec != "favorites":
+        rows = KM.hist_list(uid, 200)
     q = (m.get("q") or "").strip()
     if q:
         rows = [r for r in rows if q in (r.get("title") or "")]
