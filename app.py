@@ -2462,7 +2462,7 @@ def api_tv_midnight_browse():
     if not u and tok:
         try:
             import juchang8_tvcast as TV
-            dev = TV._device_row(receiver_token=tok)
+            dev = TV._device_row(token=tok)
             puid = (dev or {}).get("paired_user_id") or ""
             if isinstance(puid, str) and puid.startswith("user_"):
                 u = KM.user_by_id(int(puid[5:]))
@@ -2520,7 +2520,7 @@ def api_tv_midnight_play():
     if not u and tok:
         try:
             import juchang8_tvcast as TV
-            dev = TV._device_row(receiver_token=tok)
+            dev = TV._device_row(token=tok)
             puid = (dev or {}).get("paired_user_id") or ""
             if isinstance(puid, str) and puid.startswith("user_"):
                 u = KM.user_by_id(int(puid[5:]))
