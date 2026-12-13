@@ -1025,36 +1025,9 @@ def h_home(conn, m):
     lim = max(1, min(8, int(m.get("section_limit") or 3)))
     per = max(1, min(20, int(m.get("cards_per_section") or 8)))
     off = _dec_cursor(m.get("cursor"), "tv-home-v1") if m.get("cursor") else 0
-    # 若该电视已通过暗语 888 进入「午夜剧场模式」，首页直接呈现纯粹的午夜剧场专页（搜 000 或 30 分钟后自动恢复客厅纯净首页）
-    if _tv_in_midnight_mode(conn):
-        _TV_MIDNIGHT_MODE[conn.device_id] = _now() + 1800
-        active_sid = _TV_MIDNIGHT_SOURCE.get(conn.device_id)
-        if active_sid:
-            out, total_all = _adult_source_category_sections(active_sid, off=off, lim=lim, per=per, conn=conn)
-            nxt = off + lim
-            return {
-                "type": "receiver.home_response", "request_id": m.get("request_id"),
-                "sections": out,
-                "next_cursor": _enc_cursor("tv-home-v1", nxt) if nxt < total_all else None,
-                "meta": {"section_offset": off, "section_limit": lim, "cards_per_section": per,
-                         "returned_sections": len(out), "total_sections": total_all},
-                "generated_at": _iso(), "expires_at": _iso(_now() + 120),
-            }
-        adult_secs = _adult_tv_sections(per, conn=conn)
-        total_all = len(adult_secs)
-        out = adult_secs[off:off + lim]
-        nxt = off + lim
-        return {
-            "type": "receiver.home_response", "request_id": m.get("request_id"),
-            "sections": out,
-            "next_cursor": _enc_cursor("tv-home-v1", nxt) if nxt < total_all else None,
-            "meta": {"section_offset": off, "section_limit": lim, "cards_per_section": per,
-                     "returned_sections": len(out), "total_sections": total_all},
-            "generated_at": _iso(), "expires_at": _iso(_now() + 120),
-        }
     feed = API.feed()
     secs = list(feed.get("sections") or [])
-    # TV 首页默认不加载任何午夜成人源，保证客厅大屏纯净且首屏秒开；午夜剧场仅通过搜索暗语 888 进入
+    # TV 首页始终保持 100% 纯净客厅片单；午夜片源通过电视端连点版本号 3 次进入独立「午夜剧场」专页
     total_all = len(secs)
     out = [_tv_section(s, per) for s in secs[off:off + lim]]
     nxt = off + lim

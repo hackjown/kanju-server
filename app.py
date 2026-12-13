@@ -2454,6 +2454,111 @@ def api_sms_send():
     return jsonify(out)
 
 
+@app.route("/api/tv/midnight/browse", methods=["GET"])
+def api_tv_midnight_browse():
+    """TV 端独立「午夜剧场 · 片源」专页接口（通过电视配对 receiver_token 鉴权）"""
+    tok = (request.args.get("token") or request.headers.get("X-TV-Token") or "").strip()
+    u = _me()
+    if not u and tok:
+        try:
+            import juchang8_tvcast as TV
+            dev = TV._device_row(receiver_token=tok)
+            puid = (dev or {}).get("paired_user_id") or ""
+            if isinstance(puid, str) and puid.startswith("user_"):
+                u = KM.user_by_id(int(puid[5:]))
+        except Exception:
+            u = None
+    if not KM.user_can_adult_source(u):
+        return jsonify({"ok": False, "error": "当前 TV 配对账号未开通午夜片源权限，请先配对管理员/授权账号"}), 403
+    srcs = KC.list_sources(include_disabled=False, adult_only=True)
+    if not srcs:
+        return jsonify({"ok": True, "sources": [], "categories": [], "items": [], "page": 1, "pagecount": 1, "total": 0})
+    sid_arg = (request.args.get("source_id") or "").strip()
+    cur_src = next((s for s in srcs if str(s["id"]) == sid_arg), None) if sid_arg else srcs[0]
+    if not cur_src:
+        cur_src = srcs[0]
+    tid = (request.args.get("type_id") or "").strip()
+    q = (request.args.get("q") or "").strip()
+    page = max(1, int(request.args.get("page") or 1))
+    force_ref = request.args.get("refresh") == "1"
+    res = KC.browse_single_source(cur_src["id"], q=q, type_id=tid, page=page, timeout=14, force_refresh=force_ref, _prefetch=False)
+    if not res or not res.get("ok"):
+        return jsonify({"ok": False, "error": (res or {}).get("error") or "加载片源失败",
+                        "sources": [{"id": s["id"], "name": s.get("name") or f"片源{s['id']}"} for s in srcs]}), 502
+    base_url = request.host_url.rstrip("/")
+    items = []
+    for it in (res.get("items") or []):
+        poster = (it.get("poster") or "").strip()
+        if poster.startswith("/"):
+            poster = base_url + poster
+        items.append({
+            "vid": f"col_adult_{cur_src['id']}_{it.get('vod_id')}",
+            "title": (it.get("title") or "").strip(),
+            "poster": poster,
+            "remarks": (it.get("remarks") or "HD").strip(),
+            "type_name": (it.get("type_name") or "").strip(),
+        })
+    return jsonify({
+        "ok": True,
+        "sources": [{"id": s["id"], "name": s.get("name") or f"片源{s['id']}"} for s in srcs],
+        "active_source_id": cur_src["id"],
+        "active_source_name": cur_src.get("name") or "",
+        "categories": res.get("categories") or [],
+        "active_type_id": res.get("active_type_id") or tid,
+        "page": int(res.get("page") or page),
+        "pagecount": int(res.get("pagecount") or 1),
+        "total": int(res.get("total") or len(items)),
+        "items": items,
+    })
+
+
+@app.route("/api/tv/midnight/play", methods=["GET"])
+def api_tv_midnight_play():
+    """TV 端独立「午夜剧场」选集与真实播放地址解析"""
+    tok = (request.args.get("token") or request.headers.get("X-TV-Token") or "").strip()
+    u = _me()
+    if not u and tok:
+        try:
+            import juchang8_tvcast as TV
+            dev = TV._device_row(receiver_token=tok)
+            puid = (dev or {}).get("paired_user_id") or ""
+            if isinstance(puid, str) and puid.startswith("user_"):
+                u = KM.user_by_id(int(puid[5:]))
+        except Exception:
+            u = None
+    if not KM.user_can_adult_source(u):
+        return jsonify({"ok": False, "error": "无权限访问午夜片源"}), 403
+    vid = (request.args.get("vid") or "").strip()
+    if not vid.startswith("col_adult_"):
+        return jsonify({"ok": False, "error": "无效的片源 ID"}), 400
+    item = KC.get_adult_vod(vid)
+    if not item:
+        return jsonify({"ok": False, "error": "影片解析失败或已下线"}), 404
+    base_url = request.host_url.rstrip("/")
+    play_lines = item.get("play_lines") or []
+    eps_out = []
+    if play_lines:
+        for idx, ep in enumerate(play_lines[0].get("episodes") or [], 1):
+            raw_u = (ep.get("url") or "").strip()
+            if not raw_u:
+                continue
+            if raw_u.startswith("/"):
+                play_u = base_url + raw_u
+            elif "/proxy?" in raw_u:
+                play_u = raw_u
+            else:
+                play_u = f"{base_url}/proxy?u={urllib.parse.quote(raw_u, safe='')}&format=m3u8"
+            eps_out.append({"name": ep.get("name") or f"第{idx}集", "url": play_u})
+    if not eps_out:
+        return jsonify({"ok": False, "error": "未找到可用播放地址"}), 404
+    return jsonify({
+        "ok": True,
+        "vid": vid,
+        "title": item.get("title") or "",
+        "episodes": eps_out,
+    })
+
+
 @app.route("/api/4k/status", methods=["GET"])
 def api_4k_status():
     u = _me()
