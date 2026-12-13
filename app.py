@@ -3643,35 +3643,103 @@ def proxy_v1(subpath):
         resp.headers["Access-Control-Allow-Credentials"] = "true"
         return resp
 
-    # 6. 用户额度与功能权限
+    # 6. 用户额度与功能权限（完整参照看剧AI 45 级修仙成长体系：练气/筑基/金丹/元婴/化神 1~9 层）
+    def _calc_cultivation_level(growth_val):
+        tiers = [
+            ("lianqi", "练气", 0, 60, 20, 2),
+            ("zhuji", "筑基", 720, 120, 40, 5),
+            ("jindan", "金丹", 2160, 240, 90, 10),
+            ("yuanying", "元婴", 5040, 480, 200, 20),
+            ("huashen", "化神", 10800, 960, 400, 50),
+        ]
+        levels = []
+        idx = 1
+        for key, tname, base_g, step_g, base_tok, step_tok in tiers:
+            for sub in range(1, 10):
+                req_g = base_g + (sub - 1) * step_g
+                levels.append({
+                    "level": idx,
+                    "key": key,
+                    "title": f"{tname}{sub}层",
+                    "min_growth": req_g,
+                    "daily_tokens": base_tok + (sub - 1) * step_tok,
+                })
+                idx += 1
+        g = max(0, int(growth_val or 0))
+        cur = levels[0]
+        nxt = levels[1]
+        for i, lv in enumerate(levels):
+            if g >= lv["min_growth"]:
+                cur = lv
+                nxt = levels[i + 1] if i + 1 < len(levels) else None
+            else:
+                break
+        return cur, nxt
+
     if subpath == "users/me/quota":
         u = _me()
+        growth_actions = [
+            {"key": "daily_login", "title": "每日登录签到", "growth": 20, "description": "每天首次打开自动送 +20 词元与成长值。", "daily_limit": 1},
+            {"key": "watch_video", "title": "日常观影", "growth": 10, "description": "1080P 高清免费不耗词元，同步积累成长值。", "daily_limit": 3},
+            {"key": "ai_search", "title": "AI 语义找片", "growth": 5, "description": "使用智能模式描述剧情找片。", "daily_limit": 5},
+            {"key": "invite_friend", "title": "邀请好友注册", "growth": 100, "description": "每邀 1 位好友注册，双方各得 50 词元与成长值。", "daily_limit": 0},
+        ]
         if u:
             KP.quota_view(u["id"])
             u = _me() or u
-            tokens = u.get("tokens", 120)
-            growth = u.get("growth", 0)
-            level = u.get("level", 1)
+            tokens = int(u.get("tokens") or 0)
+            growth = int(u.get("growth") or 0)
+            cur_lv, nxt_lv = _calc_cultivation_level(growth)
+            can_4k = KM.user_can_4k(u)
+            is_perm_4k = (u.get("role") == "admin") or int(u.get("can_4k") or 0) == 1
+            vip_until = int(u.get("vip_4k_until") or 0)
+            if is_perm_4k:
+                k4_val = "永久已开通"
+            elif can_4k and vip_until > int(time.time()):
+                k4_val = "至 " + time.strftime("%m-%d %H:%M", time.localtime(vip_until))
+            else:
+                k4_val = "下方词元可兑换"
+            cur_est = [
+                {"key": "hd_1080p", "title": "1080P 高清播放", "value": "免费不耗词元", "available": True},
+                {"key": "vip_4k", "title": "真 4K 大屏/影院", "value": k4_val, "available": can_4k},
+                {"key": "ai_search", "title": "AI 语义找片", "value": f"约 {max(0, tokens // 5)} 次", "available": tokens >= 5},
+                {"key": "cloud_sync", "title": "全端历史收藏同步", "value": "Web/iOS/安卓/TV", "available": True},
+            ]
+            nxt_obj = None
+            if nxt_lv:
+                rem_g = max(0, nxt_lv["min_growth"] - growth)
+                nxt_obj = {
+                    "title": nxt_lv["title"],
+                    "remaining_growth": rem_g,
+                    "daily_token_limit": nxt_lv["daily_tokens"],
+                    "estimated_active_days": max(1, (rem_g + 29) // 30),
+                    "estimated_invites": max(1, (rem_g + 99) // 100),
+                    "service_estimates": [
+                        {"key": "daily_tok", "title": "每日词元", "value": f"{nxt_lv['daily_tokens']} 词元/天", "available": True},
+                        {"key": "ai_cnt", "title": "AI 找片", "value": f"约 {max(1, nxt_lv['daily_tokens'] // 5)} 次/天", "available": True},
+                    ],
+                }
             resp = jsonify({
                 "object": "user.daily_token_quota",
                 "authenticated": True,
+                "role": u.get("role") or "user",
+                "level": cur_lv["level"],
+                "level_title": cur_lv["title"],
+                "level_icon_key": cur_lv["key"],
                 "remaining_tokens": tokens,
-                "limit_tokens": 1800000,
+                "limit_tokens": cur_lv["daily_tokens"],
+                "base_limit_tokens": cur_lv["daily_tokens"],
                 "used_tokens": 0,
                 "reserved_tokens": 0,
                 "reset_at": _quota_reset_at(),
-                "base_limit_tokens": 1800000,
                 "bonus_tokens": 0,
-                "consumption_multiplier_bps": 5000,
+                "consumption_multiplier_bps": 10000,
                 "current_level_growth": growth,
                 "economy": {
-                    "progression": {
-                        "next_level": {
-                            "title": f"Lv{level + 1}",
-                            "remaining_growth": max(0, 100 - growth)
-                        }
-                    },
-                    "version": "token_economy_v3"
+                    "service_estimates": cur_est,
+                    "growth_actions": growth_actions,
+                    "progression": {"next_level": nxt_obj},
+                    "version": "token_economy_v3",
                 },
                 "feature_access": {
                     "comment_composer": {"actions": ["stickers", "playlists"], "stickers": {"allowed": True, "max_count": 1}},
@@ -3688,11 +3756,37 @@ def proxy_v1(subpath):
             resp = jsonify({
                 "object": "user.daily_token_quota",
                 "authenticated": False,
+                "role": "guest",
+                "level": 0,
+                "level_title": "游客账号",
+                "level_icon_key": "lianqi",
                 "remaining_tokens": 0,
                 "limit_tokens": 0,
+                "base_limit_tokens": 0,
                 "used_tokens": 0,
                 "reserved_tokens": 0,
                 "reset_at": _quota_reset_at(),
+                "economy": {
+                    "service_estimates": [
+                        {"key": "hd_1080p", "title": "1080P 高清播放", "value": "免费不耗词元", "available": True},
+                        {"key": "vip_4k", "title": "真 4K 大屏/影院", "value": "注册后词元兑换", "available": False},
+                        {"key": "ai_search", "title": "AI 语义找片", "value": "注册每日送词元", "available": True},
+                        {"key": "cloud_sync", "title": "多端云同步", "value": "注册后解锁", "available": False},
+                    ],
+                    "growth_actions": growth_actions,
+                    "progression": {
+                        "next_level": {
+                            "title": "练气1层",
+                            "remaining_growth": 0,
+                            "daily_token_limit": 20,
+                            "service_estimates": [
+                                {"key": "daily_tok", "title": "每日词元", "value": "20 词元/天", "available": True},
+                                {"key": "invite", "title": "邀请奖励", "value": "双方各 50 词元", "available": True},
+                            ],
+                        }
+                    },
+                    "version": "token_economy_v3",
+                },
                 "feature_access": {
                     "midnight_theater": {
                         "announcement_pending": False,

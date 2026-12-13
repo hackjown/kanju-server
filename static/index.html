@@ -539,6 +539,124 @@
         document.addEventListener("mousemove", onLsScrubMove, { capture: true });
         document.addEventListener("mouseup", onLsScrubEnd, { capture: true });
 
+        // 词元兑换真 4K 超清片源交互面板：自动挂载到「等级权益」弹窗内，并在左侧栏「剩余词元」旁提供快捷「换4K」入口
+        function fmtUntil(ts) {
+          if (!ts) return "";
+          var d = new Date(ts * 1000);
+          var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+          return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+        }
+        function render4kRedeemBox(box) {
+          box.innerHTML = '<div style="font-size:12px;color:var(--movie-text-subtle);">正在加载 4K 词元兑换方案…</div>';
+          fetch("/api/4k/status", { credentials: "include" })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+              if (!d || !d.ok) {
+                box.innerHTML = '<div style="font-size:12px;color:var(--movie-text-subtle);">暂时无法加载 4K 兑换状态</div>';
+                return;
+              }
+              var statusHtml = "";
+              if (!d.logged_in) {
+                statusHtml = '<span style="color:var(--movie-text-subtle);">请先登录/注册账号后即可用词元兑换真 4K 超清片源（日常 1080P 免费不耗词元）。</span>';
+              } else if (d.is_permanent) {
+                statusHtml = '<span style="color:var(--movie-primary-strong);font-weight:700;">✅ 当前账号已拥有永久 4K 专属权限，无需消耗词元</span>';
+              } else if (d.can_4k && d.vip_4k_until) {
+                statusHtml = '<span style="color:var(--movie-primary-strong);font-weight:700;">✅ 4K 超清已开通（有效期至 ' + fmtUntil(d.vip_4k_until) + '，可继续叠加续期）</span>';
+              } else {
+                statusHtml = '<span style="color:var(--movie-text-subtle);">未开通 4K（日常 1080P 免费畅看；兑换后电视大屏 / 家庭影院 / 手机全端立即可看真 4K）</span>';
+              }
+              var btns = (d.plans || []).map(function (p) {
+                var dis = (!d.logged_in || d.is_permanent || (d.tokens || 0) < p.cost);
+                return '<button type="button" data-plan="' + p.id + '" ' + (dis ? 'disabled ' : '') +
+                  'style="flex:1 1 110px;padding:8px 10px;border-radius:8px;border:1px solid var(--movie-border-soft);' +
+                  'background:' + (dis ? 'var(--movie-surface)' : 'var(--movie-primary-muted)') + ';' +
+                  'color:' + (dis ? 'var(--movie-text-subtle)' : 'var(--movie-primary-strong)') + ';' +
+                  'font-size:12px;font-weight:700;cursor:' + (dis ? 'not-allowed' : 'pointer') + ';opacity:' + (dis ? '0.6' : '1') + ';text-align:center;">' +
+                  '<div>' + p.label + '</div><div style="font-size:11px;margin-top:2px;opacity:0.9;">' + p.cost + ' 词元</div></button>';
+              }).join("");
+              box.innerHTML =
+                '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">' +
+                  '<strong style="font-size:13px;color:var(--movie-text);">✨ 词元兑换真 4K 超清片源</strong>' +
+                  (d.logged_in ? '<span style="font-size:12px;font-weight:700;color:var(--movie-primary-strong);">剩余 ' + (d.tokens || 0) + ' 词元</span>' : '') +
+                '</div>' +
+                '<div style="font-size:12px;line-height:1.5;margin-bottom:10px;">' + statusHtml + '</div>' +
+                '<div style="display:flex;flex-wrap:wrap;gap:8px;">' + btns + '</div>' +
+                '<div class="j8-4k-msg" style="margin-top:8px;font-size:12px;min-height:16px;"></div>';
+              box.querySelectorAll("button[data-plan]").forEach(function (btn) {
+                btn.addEventListener("click", function () {
+                  var plan = btn.getAttribute("data-plan");
+                  var msgEl = box.querySelector(".j8-4k-msg");
+                  btn.disabled = true;
+                  if (msgEl) { msgEl.style.color = "var(--movie-text-subtle)"; msgEl.textContent = "正在兑换…"; }
+                  fetch("/api/4k/redeem", {
+                    method: "POST",
+                    credentials: "include",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ plan: plan })
+                  })
+                    .then(function (r) { return r.json(); })
+                    .then(function (res) {
+                      if (res && res.ok) {
+                        render4kRedeemBox(box);
+                        setTimeout(function () {
+                          var m2 = box.querySelector(".j8-4k-msg");
+                          if (m2) {
+                            m2.style.color = "var(--movie-primary-strong)";
+                            m2.textContent = "🎉 兑换成功！已开通 " + (res.label || "4K") + "，播放页及 TV 端刷新即可观看真 4K。";
+                          }
+                        }, 180);
+                      } else {
+                        btn.disabled = false;
+                        if (msgEl) {
+                          msgEl.style.color = "#ef4444";
+                          msgEl.textContent = (res && res.error) || "兑换失败，请稍后重试";
+                        }
+                      }
+                    })
+                    .catch(function () {
+                      btn.disabled = false;
+                      if (msgEl) { msgEl.style.color = "#ef4444"; msgEl.textContent = "网络异常，请重试"; }
+                    });
+                });
+              });
+            })
+            .catch(function () {});
+        }
+        setInterval(function () {
+          // 1. 挂载到「等级权益」弹窗底部
+          document.querySelectorAll('[role="dialog"]').forEach(function (dlg) {
+            if (dlg.querySelector(".j8-4k-redeem-box")) return;
+            if (!dlg.textContent || dlg.textContent.indexOf("等级权益") < 0) return;
+            var body = dlg.querySelector("section.movie-surface") || dlg.querySelector('[aria-busy]') || dlg;
+            var box = document.createElement("div");
+            box.className = "j8-4k-redeem-box";
+            box.style.cssText = "margin-top:12px;padding:12px;border-radius:10px;border:1px solid var(--movie-border-soft);background:var(--movie-surface-strong);";
+            body.parentNode && body.tagName === "SECTION" ? body.parentNode.appendChild(box) : body.appendChild(box);
+            render4kRedeemBox(box);
+          });
+          // 2. 在左侧栏「剩余 XX 词元」旁增加「换4K」快捷按钮
+          document.querySelectorAll("span").forEach(function (sp) {
+            if (sp.dataset.j84kBound) return;
+            var txt = (sp.textContent || "").trim();
+            if (/^剩余\s*\d+\s*词元$/.test(txt) && sp.parentElement && !sp.parentElement.querySelector(".j8-quick-4k-btn")) {
+              sp.dataset.j84kBound = "1";
+              var btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "j8-quick-4k-btn";
+              btn.textContent = "换4K";
+              btn.title = "使用词元兑换真 4K 超清片源";
+              btn.style.cssText = "margin-left:6px;padding:1px 6px;border-radius:999px;border:1px solid var(--movie-primary-strong);background:var(--movie-primary-muted);color:var(--movie-primary-strong);font-size:10px;font-weight:800;line-height:1.4;cursor:pointer;flex-shrink:0;";
+              btn.addEventListener("click", function (ev) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                var qBtn = document.querySelector('button[aria-label="查看等级权益"],button[title="等级权益"]');
+                if (qBtn) qBtn.click();
+              });
+              sp.parentElement.appendChild(btn);
+            }
+          });
+        }, 600);
+
         // 所有站内 /download 链接统一整页跳转到本站定制版客户端下载页 (static/download.html)，避免 React 路由渲染旧版下载页
         document.addEventListener("click", function (ev) {
           var a = ev.target && ev.target.closest ? ev.target.closest('a[href="/download"]') : null;
