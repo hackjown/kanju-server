@@ -1449,12 +1449,20 @@ def proxy():
     """转发 m3u8 / 子清单 / TS 分片 / MP4 流。支持 Range 分片与流式转发，自动维护网盘鉴权 Cookie。"""
     import urllib.parse as up
     u = request.args.get("u")
+    hpp_ref = ""
+    if u and u.startswith("hpp_play://"):
+        import juchang8_hpp as HPP
+        _hr = HPP.resolve_play_url(u)
+        if not _hr or not _hr.get("ok") or not _hr.get("url"):
+            return "hpp resolve failed", 502
+        u = _hr["url"]
+        hpp_ref = _hr.get("referer") or ""
     if not u or not u.startswith("http"):
         return "bad u", 400
     pu = up.urlparse(u)
     if not pu.netloc:
         return "bad u", 400
-    ref = request.args.get("ref") or (pu.scheme + "://" + pu.netloc + "/")
+    ref = request.args.get("ref") or hpp_ref or (pu.scheme + "://" + pu.netloc + "/")
 
     h, qu_pan = _pan_proxy_headers(u, ref, range_hdr=request.headers.get("Range"))
 
