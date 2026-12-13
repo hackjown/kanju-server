@@ -3,6 +3,8 @@ import { r as o, j as n } from "./react-vendor-P5XnYvWb.js";
 export function MidnightSourcesView({ active, sources }) {
   const scrollRef = o.useRef(null);
   const skipCatFetchRef = o.useRef(false);
+  const pendingScrollRef = o.useRef(0);
+  const restoredStateRef = o.useRef(false);
   const [selectedSource, setSelectedSource] = o.useState(null);
   const [categories, setCategories] = o.useState([]);
   const [activeCat, setActiveCat] = o.useState("");
@@ -18,14 +20,29 @@ export function MidnightSourcesView({ active, sources }) {
   const [jumpInput, setJumpInput] = o.useState("");
   const [catsExpanded, setCatsExpanded] = o.useState(false);
 
-  // 记住上次成功进入的成人源：下次打开「片源」直接进入已解析好的页面
+  // 记住上次进入的成人源、分类、页码、搜索词与滚动位置：播放后点击后退直接回到刚才浏览的精准位置
   o.useEffect(() => {
     if (!active || selectedSource || !sources || !sources.length) return;
     try {
-      const savedId = window.localStorage.getItem("juchang8_last_adult_src");
+      let st = null;
+      const raw = window.sessionStorage.getItem("j8_midnight_src_state");
+      if (raw) st = JSON.parse(raw);
+      const savedId = (st && st.sourceId) || window.localStorage.getItem("juchang8_last_adult_src");
       if (savedId) {
         const hit = sources.find((s) => String(s.id) === String(savedId));
-        if (hit) setSelectedSource(hit);
+        if (hit) {
+          if (st && String(st.sourceId) === String(hit.id) && !restoredStateRef.current) {
+            restoredStateRef.current = true;
+            if (st.activeCat) setActiveCat(String(st.activeCat));
+            if (st.activeQuery) {
+              setActiveQuery(String(st.activeQuery));
+              setQueryInput(String(st.activeQuery));
+            }
+            if (st.page && Number(st.page) > 1) setPage(Number(st.page));
+            if (st.scrollTop && Number(st.scrollTop) > 0) pendingScrollRef.current = Number(st.scrollTop);
+          }
+          setSelectedSource(hit);
+        }
       }
     } catch {}
   }, [active, sources]);
@@ -60,8 +77,27 @@ export function MidnightSourcesView({ active, sources }) {
             skipCatFetchRef.current = true;
             setActiveCat(d.active_type_id);
           }
-          try { window.localStorage.setItem("juchang8_last_adult_src", String(selectedSource.id)); } catch {}
-          if (scrollRef.current) scrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+          try {
+            window.localStorage.setItem("juchang8_last_adult_src", String(selectedSource.id));
+            window.sessionStorage.setItem("j8_midnight_src_state", JSON.stringify({
+              sourceId: selectedSource.id,
+              activeCat: (!activeQuery && !activeCat && d.active_type_id) ? d.active_type_id : activeCat,
+              activeQuery,
+              page,
+              scrollTop: pendingScrollRef.current || 0,
+            }));
+          } catch {}
+          if (scrollRef.current) {
+            const targetTop = pendingScrollRef.current || 0;
+            pendingScrollRef.current = 0;
+            if (targetTop > 0) {
+              window.requestAnimationFrame(() => {
+                if (scrollRef.current) scrollRef.current.scrollTo({ top: targetTop, behavior: "auto" });
+              });
+            } else {
+              scrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
+            }
+          }
         } else {
           setItems([]);
           setError((d && d.error) || "解析失败，请稍后重试");
@@ -97,8 +133,18 @@ export function MidnightSourcesView({ active, sources }) {
   };
 
   const openNativePlayer = (it) => {
+    try {
+      window.sessionStorage.setItem("j8_midnight_tab", "sources");
+      window.sessionStorage.setItem("j8_midnight_src_state", JSON.stringify({
+        sourceId: selectedSource.id,
+        activeCat,
+        activeQuery,
+        page,
+        scrollTop: scrollRef.current ? scrollRef.current.scrollTop : 0,
+      }));
+    } catch {}
     const vid = `col_adult_${selectedSource.id}_${it.vod_id}`;
-    window.location.href = `/player/${encodeURIComponent(vid)}?from=${encodeURIComponent("/midnight-theater")}`;
+    window.location.href = `/player/${encodeURIComponent(vid)}?from=${encodeURIComponent("/midnight-theater?tab=sources")}`;
   };
 
   const scrollWrapStyle = {
@@ -186,7 +232,7 @@ export function MidnightSourcesView({ active, sources }) {
           children: [
             n.jsx("button", {
               type: "button",
-              onClick: () => { try { window.localStorage.removeItem("juchang8_last_adult_src"); } catch {} setSelectedSource(null); },
+              onClick: () => { try { window.localStorage.removeItem("juchang8_last_adult_src"); window.sessionStorage.removeItem("j8_midnight_src_state"); } catch {} setSelectedSource(null); },
               style: {
                 flexShrink: 0, padding: "6px 11px", borderRadius: "999px", border: "1px solid rgba(255,255,255,0.16)",
                 background: "rgba(255,255,255,0.07)", color: "#e5e7eb", fontSize: "12px", fontWeight: 600, cursor: "pointer",
